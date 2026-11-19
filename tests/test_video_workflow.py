@@ -135,6 +135,18 @@ def test_nested_scene_lines_are_mutable():
     assert script["scenes"][0]["lines"][0]["subtitleZh"] == "改了"
 
 
+def test_motion_stills_include_both_leans_and_stay_inside_final_frame():
+    shot = {"startMs": 17, "endMs": 1017, "spriteLayers": [
+        {"motion": {"type": "sway", "startMs": 100, "endMs": 1000}}, {}
+    ]}
+    assert workflow.motion_preview_frames(shot, 120) == [67, 83, 105, 120]
+
+
+def test_camera_stills_straddle_the_cut_at_fractional_sequence_starts():
+    shot = {"startMs": 17, "cameraCuts": [{"atMs": ms} for ms in [0, 483, 484, 999]]}
+    assert workflow.camera_preview_frames(shot, 118) == [61, 62, 89, 90, 91]
+
+
 def test_pipeline_does_not_allow_overwrite_or_backend_override():
     config = {"script": "x", "tts": {"engine": "fishspeech", "url": "http://127.0.0.1:8002", "modelId": "s2", "args": ["--overwrite"]}}
     with pytest.raises(ValueError, match="override"):

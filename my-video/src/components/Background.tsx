@@ -6,6 +6,8 @@ import {
   useVideoConfig,
 } from "remotion";
 import { IMAGE_HEIGHT, IMAGE_WIDTH } from "../lib/constants";
+import { cameraCutIndex, cameraOffset } from "../lib/camera-cut";
+import { spriteTransform } from "../lib/sprite-motion";
 import { BackgroundElement } from "../lib/types";
 import { calculateBlur, getImagePath } from "../lib/utils";
 
@@ -21,8 +23,7 @@ export const Background: React.FC<{
 
   const imageRatio = IMAGE_WIDTH / IMAGE_HEIGHT;
   const compositionRatio = width / height;
-  const baseWidth =
-    compositionRatio > imageRatio ? width : height * imageRatio;
+  const baseWidth = compositionRatio > imageRatio ? width : height * imageRatio;
   const baseHeight =
     compositionRatio > imageRatio ? width / imageRatio : height;
   let animScale = 1 + EXTRA_SCALE;
@@ -50,25 +51,59 @@ export const Background: React.FC<{
   const maxBlur = 25;
 
   const currentBlur = maxBlur * blur;
+  const cut = item.cameraCuts?.[cameraCutIndex(item.cameraCuts, localMs)];
+  const zoom = cut?.zoom ?? 1;
+  const stageStyle: React.CSSProperties = {
+    width: baseWidth * imgScale,
+    height: baseHeight * imgScale,
+    position: "absolute",
+    top: cut ? top * zoom + height * cameraOffset(cut.centerY, zoom) : top,
+    left: cut ? left * zoom + width * cameraOffset(cut.centerX, zoom) : left,
+    ...(zoom !== 1
+      ? { transform: `scale(${zoom})`, transformOrigin: "top left" }
+      : {}),
+    ...(currentBlur > 0
+      ? {
+          filter: `blur(${currentBlur}px)`,
+          WebkitFilter: `blur(${currentBlur}px)`,
+        }
+      : {}),
+  };
+  const image = staticFile(getImagePath(project, item.imageUrl));
+  if (!item.spriteLayers?.length) {
+    return (
+      <AbsoluteFill>
+        <Img src={image} style={stageStyle} />
+      </AbsoluteFill>
+    );
+  }
 
+  const scaleX = (baseWidth * imgScale) / width;
+  const scaleY = (baseHeight * imgScale) / height;
   return (
-    <AbsoluteFill>
+    <div style={stageStyle}>
       <Img
-        src={staticFile(getImagePath(project, item.imageUrl))}
-        style={{
-          width: baseWidth * imgScale,
-          height: baseHeight * imgScale,
-          position: "absolute",
-          top,
-          left,
-          ...(currentBlur > 0
-            ? {
-                filter: `blur(${currentBlur}px)`,
-                WebkitFilter: `blur(${currentBlur}px)`,
-              }
-            : {}),
-        }}
+        src={image}
+        style={{ width: "100%", height: "100%", display: "block" }}
       />
-    </AbsoluteFill>
+      {item.spriteLayers.map((layer, index) => (
+        <Img
+          key={index}
+          src={staticFile(getImagePath(project, layer.imageUrl))}
+          style={{
+            position: "absolute",
+            left: layer.x * scaleX,
+            top: layer.y * scaleY,
+            width: layer.width * scaleX,
+            height: layer.height * scaleY,
+            maxWidth: "none",
+            transformOrigin: "50% 100%",
+            transform: layer.motion
+              ? spriteTransform(layer.motion, localMs)
+              : undefined,
+          }}
+        />
+      ))}
+    </div>
   );
 };

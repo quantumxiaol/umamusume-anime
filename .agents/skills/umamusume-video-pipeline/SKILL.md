@@ -31,7 +31,7 @@ The Agent handles adaptation, character voice, translation, costumes, and stagin
 
 ## Script and Asset Preparation
 
-Confirm the exact requested draft exists and read it before adapting. Preserve dialogue and important exchanges when requested; there is no fixed 35–50-line target. Keep narration restrained according to the user's request. Preserve supplied names, forms of address, and self-references; Chinese subtitles should not accidentally retain Japanese nicknames or TTS tags.
+Confirm the exact requested draft exists and read it before adapting. Preserve dialogue and important exchanges when requested; there is no fixed 35–50-line target. Keep narration restrained according to the user's request. Read the whole exchange aloud before TTS. Keep the intent, response and character voice when smoothing stiff wording. Keep exact counts and times when the story depends on them. Preserve supplied names, forms of address, and self-references; Chinese subtitles should not accidentally retain Japanese nicknames or TTS tags.
 
 Check local `characters/`, `backgrounds/`, and `scripts/background_catalog.json`. Use the user's curated reference audio, not an arbitrary alternative. The synthesizer chooses `reference.mp3` before `reference.wav`; flag ambiguity if the intended new reference is not the file that will be selected. Each voiced speaker needs a matching asset directory and nonempty `reference_jp.txt`. Use exact directory case: current trainer/narration assets commonly use `Trainer` and `Voice-over`, not an assumed lowercase alias. List backgrounds with:
 
@@ -56,6 +56,10 @@ Prefer a top-level object with `projectId`, `title`, and `lines`; existing `scen
 - `showSpeaker: false`: when appropriate for trainer or other non-visual speakers.
 
 Director automatically enlarges/brightens the active character and dims other visible characters. Do not encode per-line active-speaker zoom by changing base sprite scale. Narration is neutral framing.
+
+On a line with a visible emotional beat, put an optional `motion` on the reacting character in that line's `characters` array. A small `jump` suits a sudden delight, a `sway` a teasing question and a `nod` a quiet acknowledgment. Listeners can react to a word in another character's line. Set `startMs` relative to the voice onset and optionally `durationMs`. For example, `"motion": {"type": "jump", "startMs": 3440}` holds the actor still until the reveal. Keep ordinary conversation and pauses still. Scene-level character defaults repeat on every line, so author gestures on individual lines. See section 7 of the workflow guide for cue timing and previews.
+
+Use optional line-level `cameraCuts` to cut from a two-shot to a meaningful prop or a listener while the same voice continues. Establish where the actors are, keep their screen direction, and use the reaction when the listener learns something. The crop applies to the displayed stage or event CG. Keep the detail readable above the subtitles and compare the stills on both sides of each cut. Section 8 of the workflow guide explains timing and how to hold a framing across lines.
 
 ```bash
 .venv/bin/python scripts/video_workflow.py new-id --prefix story
@@ -149,7 +153,7 @@ This generates missing audio using fingerprint-aware reuse and runs existing obj
 
 This runs Director at 3840×2160 with a 100 ms sentence gap, measures the shared subtitle component in Chromium, and renders serial previews of first/middle/last lines, layout changes, and subtitle warnings. Inspect `draft/endday.workflow.work/subtitles.json` and `stills/`. Warnings include overflow, short final rows, excess height/rows, Chinese text containing kana, and possible TTS tags. They are review hints, not automatic translation/line-break edits.
 
-Check backgrounds, costume/slot continuity, character cropping, subtitle names and line breaks. If only subtitles need edits, update the main script and rerun this stage; this does not invalidate TTS. Director incrementally reuses images/audio, and the workflow invalidates changed visual approvals. Do not hand-edit cached timeline or review hashes to bypass a check.
+Check backgrounds, costume/slot continuity, character cropping, subtitle names and line breaks. Compare visible foot contact and shot size between actors who share a ground plane. Match visible posture to the narrated action. Place CG entry and exit around the depicted action, then check the hold against the actual dialogue. For gesture lines, inspect the additional stills at rest, at the motion extremes and back at rest. Check headroom, planted feet and foreground overlap, then play the key beat with its voice to check timing. If only subtitles need edits, update the main script and rerun this stage; this does not invalidate TTS. Director incrementally reuses images/audio, and the workflow invalidates changed visual approvals. Do not hand-edit cached timeline or review hashes to bypass a check.
 
 ```bash
 .venv/bin/python scripts/video_workflow.py approve --config draft/endday.workflow.json --stage visual

@@ -249,11 +249,15 @@ def preview(script: Path, output: Path, ids: list[str] | None, project: str | No
     content = project_path(read(script), project)
     timeline = read(content / "timeline.json")
     items = timeline["text"]
-    known = {x["id"] for x in items}
+    final_frame = 60 + math.floor(timeline["elements"][-1]["endMs"] * 60 / 1000) - 1
+    cue_shots = {shot["id"]: shot for shot in timeline["elements"]
+                 if shot.get("id") and (shot.get("spriteLayers") or shot.get("cameraCuts"))}
+    known = {x["id"] for x in items} | cue_shots.keys()
     if ids and set(ids) - known:
         raise ValueError(f"Unknown preview IDs: {set(ids) - known}")
     if not ids:
-        ids = [items[0]["id"], items[len(items) // 2]["id"], items[-1]["id"]]
+        ids = [items[0]["id"], items[len(items) // 2]["id"], items[-1]["id"]] if items else []
+        ids.extend(cue_shots)
     output.mkdir(parents=True, exist_ok=True)
     plan = []
     for item in items:
@@ -263,8 +267,19 @@ def preview(script: Path, output: Path, ids: list[str] | None, project: str | No
             raise ValueError("Preview IDs must be safe filenames")
         # Same 60fps metadata/1s intro as the final render, near the steady middle.
         frame = math.floor(60 + (item["startMs"] + item["endMs"]) * 0.03)
-        frame = min(frame, math.ceil(60 + item["endMs"] * 0.06) - 1)
+        frame = min(frame, math.ceil(60 + item["endMs"] * 0.06) - 1, final_frame)
         plan.append({"id": item["id"], "frame": frame, "output": str((output / f"{item['id']}.png").resolve())})
+    for line_id, shot in cue_shots.items():
+        if line_id not in ids:
+            continue
+        if not re.fullmatch(r"[\w-]+", line_id):
+            raise ValueError("Preview IDs must be safe filenames")
+        for frame in motion_preview_frames(shot, final_frame):
+            path = output / f"{line_id}.motion-{frame}.png"
+            plan.append({"id": line_id, "frame": frame, "output": str(path.resolve())})
+        for frame in camera_preview_frames(shot, final_frame):
+            path = output / f"{line_id}.cut-{frame}.png"
+            plan.append({"id": line_id, "frame": frame, "output": str(path.resolve())})
     with tempfile.TemporaryDirectory(prefix="uma-preview-") as tmp:
         scratch = Path(tmp)
         public = scratch / "public/content"
@@ -280,6 +295,35 @@ def preview(script: Path, output: Path, ids: list[str] | None, project: str | No
     result = {"timelineSha256": sha256(content / "timeline.json"), "stills": plan}
     write(output / "preview.json", result)
     return result
+
+
+def camera_preview_frames(shot: dict, final_frame: int) -> list[int]:
+    frames = set()
+    for cut in shot.get("cameraCuts", []):
+        cut_frame = 60 + ((shot["startMs"] + cut["atMs"]) * 60 + 999) // 1000
+        if cut_frame <= final_frame:
+            frames.update((cut_frame - 1, cut_frame))
+    return sorted(frames)
+
+
+def motion_preview_frames(shot: dict, final_frame: int) -> list[int]:
+    # Compare the rest pose, the extremes and the landing at the final 60 fps.
+    first = math.ceil(60 + shot["startMs"] * 0.06)
+    last = min(final_frame, math.ceil(60 + shot["endMs"] * 0.06) - 1)
+    if first > last:
+        return []
+    frames = set()
+    for layer in shot.get("spriteLayers", []):
+        cue = layer.get("motion")
+        if not cue:
+            continue
+        start = shot["startMs"] + cue["startMs"]
+        duration = cue["endMs"] - cue["startMs"]
+        peaks = (0.3, 0.7) if cue["type"] == "sway" else (0.5,)
+        samples = [math.floor(60 + start * 0.06), math.ceil(60 + (start + duration) * 0.06)]
+        samples.extend(round(60 + (start + duration * phase) * 0.06) for phase in peaks)
+        frames.update(max(first, min(last, frame)) for frame in samples)
+    return sorted(frames)
 
 
 def tts_options(config: dict) -> list[str]:
@@ -403,7 +447,9 @@ def workflow(args: argparse.Namespace) -> None:
         subtitle_check(script, folder / "subtitles.json", project)
         timeline = read(project_path(read(script), project) / "timeline.json")
         items = timeline["text"]
-        ids = [items[0]["id"], items[len(items)//2]["id"], items[-1]["id"]]
+        ids = [items[0]["id"], items[len(items)//2]["id"], items[-1]["id"]] if items else []
+        ids += [shot["id"] for shot in timeline.get("elements", [])
+                if shot.get("id") and (shot.get("spriteLayers") or shot.get("cameraCuts"))]
         previous_layout = None
         for line in lines(read(script)):
             layout = digest({k: line.get(k) for k in ("background", "characters")})

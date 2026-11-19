@@ -18,8 +18,40 @@ const ElementAnimationSchema = TimelineElementSchema.extend({
   to: z.number(),
 });
 
-const BackgroundElementSchema = TimelineElementSchema.extend({
+const SpriteMotionSchema = z
+  .object({
+    type: z.enum(["jump", "sway", "nod"]),
+    startMs: z.number().int().nonnegative(),
+    endMs: z.number().int().positive(),
+  })
+  .refine(({ startMs, endMs }) => endMs > startMs);
+
+const SpriteLayerSchema = z.object({
   imageUrl: z.string(),
+  x: z.number().int(),
+  y: z.number().int(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  motion: SpriteMotionSchema.optional(),
+});
+
+const CameraCutSchema = z.object({
+  atMs: z.number().int().nonnegative(),
+  zoom: z.number().min(1),
+  centerX: z.number().min(0).max(1),
+  centerY: z.number().min(0).max(1),
+});
+
+const BackgroundElementSchema = TimelineElementSchema.extend({
+  id: z.string().optional(),
+  imageUrl: z.string(),
+  spriteLayers: z.array(SpriteLayerSchema).optional(),
+  cameraCuts: z
+    .array(CameraCutSchema)
+    .refine((cuts) =>
+      cuts.every((cut, i) => i === 0 || cut.atMs > cuts[i - 1].atMs),
+    )
+    .optional(),
   enterTransition: BackgroundTransitionTypeSchema.optional(),
   exitTransition: BackgroundTransitionTypeSchema.optional(),
   animations: z.array(ElementAnimationSchema).optional(),
@@ -66,6 +98,8 @@ export type BackgroundTransitionType = z.infer<
 
 export type TimelineElement = z.infer<typeof TimelineElementSchema>;
 export type ElementAnimation = z.infer<typeof ElementAnimationSchema>;
+export type SpriteMotion = z.infer<typeof SpriteMotionSchema>;
+export type CameraCut = z.infer<typeof CameraCutSchema>;
 export type BackgroundElement = z.infer<typeof BackgroundElementSchema>;
 export type SubtitleKind = z.infer<typeof SubtitleKindSchema>;
 export type SubtitlePosition = z.infer<typeof SubtitlePositionSchema>;

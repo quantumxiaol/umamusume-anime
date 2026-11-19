@@ -3,11 +3,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import shutil
 import subprocess
 import sys
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ DIRECTOR_MANIFEST_VERSION = 1
 VISUAL_PIPELINE_VERSION = 1
 AUDIO_PIPELINE_VERSION = 1
 AUDIO_MP3_QUALITY = 2
+MOTION_DURATION_MS = {"jump": 560, "sway": 900, "nod": 480}
 
 
 @dataclass(frozen=True)
@@ -310,6 +312,7 @@ def build_project(args: argparse.Namespace) -> None:
         else:
             duration_ms = estimated_duration_ms(line)
 
+        camera_cuts = camera_cuts_for_line(line.get("cameraCuts"), line_id, duration_ms)
         cg = cg_lines.get(line_id)
         # A CG replaces the whole stage; never overlay or focus the old sprites.
         visual_plan = VisualPlan(
@@ -325,6 +328,24 @@ def build_project(args: argparse.Namespace) -> None:
             auto_focus=not args.no_auto_focus,
             file_hash_cache=file_hash_cache,
         )
+        sprite_layers = []
+        if not cg:
+            motions = [
+                character_motion(character.get("motion"), line_id, duration_ms)
+                for character in character_specs_for_line(line)
+            ]
+            first_moving = next((i for i, motion in enumerate(motions) if motion), len(motions))
+            # Bake everything underneath the first actor who moves. Actors in front
+            # must stay above that actor even when their own pose is static.
+            for sprite, motion in zip(visual_plan.sprites[first_moving:], motions[first_moving:]):
+                layer = export_sprite_layer(sprite, canvas_size, image_dir, previous_frames,
+                                            manifest_frames, overwrite=args.overwrite)
+                owned_images.add(f"{layer['imageUrl']}.png")
+                if motion:
+                    layer["motion"] = motion
+                sprite_layers.append(layer)
+            if sprite_layers:
+                visual_plan = replace(visual_plan, sprites=visual_plan.sprites[:first_moving])
         visual_inputs = visual_plan.fingerprint_inputs()
         visual_fingerprint = stable_fingerprint(visual_inputs)
         image_url = f"frame-{visual_fingerprint}"
@@ -364,6 +385,9 @@ def build_project(args: argparse.Namespace) -> None:
                 "imageUrl": image_url,
                 "enterTransition": "none",
                 "exitTransition": "none",
+                **({"id": line_id} if sprite_layers or camera_cuts else {}),
+                **({"spriteLayers": sprite_layers} if sprite_layers else {}),
+                **({"cameraCuts": camera_cuts} if camera_cuts else {}),
             }
         )
         if audio_record is not None:
@@ -389,10 +413,14 @@ def build_project(args: argparse.Namespace) -> None:
             }
         )
         manifest_line: dict[str, Any] = {
-            "visualFingerprint": visual_fingerprint,
+            "visualFingerprint": stable_fingerprint({"base": visual_fingerprint, "layers": sprite_layers})
+            if sprite_layers else visual_fingerprint,
             "imageUrl": image_url,
             "durationMs": duration_ms,
         }
+        if camera_cuts:
+            manifest_line["visualFingerprint"] = stable_fingerprint(
+                {"stage": manifest_line["visualFingerprint"], "cameraCuts": camera_cuts})
         if cg:
             manifest_line["eventCg"] = {"id": cg.id, "sceneId": cg.scene_id,
                                        "image": display_path(cg.image, repo_root=repo_root)}
@@ -550,35 +578,101 @@ def compose_resolved_frame(*, plan: VisualPlan, destination: Path) -> None:
         canvas = crop_cover(background_image.convert("RGBA"), plan.canvas_size)
 
     for resolved in plan.sprites:
-        with Image.open(resolved.source) as sprite_image:
-            sprite = sprite_image.convert("RGBA")
-        sprite = apply_sprite_style(
-            sprite=sprite,
-            style={"brightness": resolved.brightness},
-        )
-        scale = resolved.base_scale * resolved.scale_multiplier
-        sprite = resize_sprite(sprite, target_height=int(plan.canvas_size[1] * scale))
-        if resolved.x_mode == "absolute":
-            x = int(resolved.x_value)
-        else:
-            x = slot_x(
-                slot=str(resolved.x_value),
-                sprite_width=sprite.width,
-                canvas_width=plan.canvas_size[0],
-            )
-        if resolved.y_mode == "absolute":
-            y = resolved.y_value
-        else:
-            y = plan.canvas_size[1] - sprite.height + resolved.y_value
-        canvas.alpha_composite(sprite, (x, y))
+        sprite = prepare_sprite(resolved, plan.canvas_size[1])
+        canvas.alpha_composite(sprite, sprite_origin(resolved, plan.canvas_size, sprite.size))
+    save_png(canvas.convert("RGB"), destination)
 
+
+def save_png(image: Image.Image, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(f".{destination.stem}.tmp{destination.suffix}")
     try:
-        canvas.convert("RGB").save(temporary, quality=95)
+        image.save(temporary, quality=95)
         temporary.replace(destination)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def camera_cuts_for_line(value: Any, line_id: str, duration_ms: int) -> list[dict[str, Any]]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise DirectorError(f"{line_id}: cameraCuts must be an array")
+    cuts = []
+    previous = -1
+    for cue in value:
+        if not isinstance(cue, dict):
+            raise DirectorError(f"{line_id}: each camera cut must be an object")
+        at = cue.get("atMs")
+        if type(at) is not int or not previous < at < duration_ms:
+            raise DirectorError(f"{line_id}: cameraCuts.atMs must increase within the {duration_ms} ms line")
+        zoom = cue.get("zoom")
+        x, y = cue.get("centerX", 0.5), cue.get("centerY", 0.5)
+        if not all(type(n) in (float, int) and math.isfinite(n) for n in (zoom, x, y)):
+            raise DirectorError(f"{line_id}: camera zoom and center coordinates must be finite numbers")
+        if zoom < 1 or not (0 <= x <= 1 and 0 <= y <= 1):
+            raise DirectorError(f"{line_id}: camera zoom must be >= 1 and center coordinates must be in [0, 1]")
+        cuts.append({"atMs": at, "zoom": zoom, "centerX": x, "centerY": y})
+        previous = at
+    return cuts
+
+
+def character_motion(value: Any, line_id: str, duration_ms: int) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    kind = value.get("type") if isinstance(value, dict) else None
+    if not isinstance(kind, str) or kind not in MOTION_DURATION_MS:
+        raise DirectorError(f"{line_id}: motion.type must be one of {', '.join(MOTION_DURATION_MS)}")
+    start = value.get("startMs", 0)
+    duration = value.get("durationMs", MOTION_DURATION_MS[kind])
+    if type(start) is not int or not 0 <= start < duration_ms:
+        raise DirectorError(f"{line_id}: motion.startMs must be an integer within the line ({duration_ms} ms)")
+    if type(duration) is not int or duration <= 0:
+        raise DirectorError(f"{line_id}: motion.durationMs must be a positive integer")
+    return {"type": kind, "startMs": start, "endMs": min(start + duration, duration_ms)}
+
+
+def sprite_height(sprite: ResolvedSprite, canvas_height: int) -> int:
+    return int(canvas_height * (sprite.base_scale * sprite.scale_multiplier))
+
+
+def prepare_sprite(sprite: ResolvedSprite, canvas_height: int) -> Image.Image:
+    with Image.open(sprite.source) as source:
+        styled = apply_sprite_style(sprite=source.convert("RGBA"), style={"brightness": sprite.brightness})
+    return resize_sprite(styled, target_height=sprite_height(sprite, canvas_height))
+
+
+def sprite_origin(sprite: ResolvedSprite, canvas: tuple[int, int], size: tuple[int, int]) -> tuple[int, int]:
+    x = int(sprite.x_value) if sprite.x_mode == "absolute" else slot_x(
+        slot=str(sprite.x_value), sprite_width=size[0], canvas_width=canvas[0])
+    y = sprite.y_value if sprite.y_mode == "absolute" else canvas[1] - size[1] + sprite.y_value
+    return x, y
+
+
+def export_sprite_layer(
+    sprite: ResolvedSprite, canvas: tuple[int, int], image_dir: Path,
+    previous: dict[str, Any], frames: dict[str, Any], *, overwrite: bool,
+) -> dict[str, Any]:
+    # Position and acting cues can change without resizing or re-encoding a sprite.
+    inputs = {"format": "trimmed-rgba-v1", "source": sprite.source_sha256,
+              "height": sprite_height(sprite, canvas[1]), "brightness": sprite.brightness}
+    fingerprint = stable_fingerprint(inputs)
+    name = f"sprite-{fingerprint}"
+    path = image_dir / f"{name}.png"
+    if name not in frames:
+        record = previous.get(name)
+        if overwrite or not cached_frame_is_current(record, expected_fingerprint=fingerprint, destination=path):
+            image = prepare_sprite(sprite, canvas[1])
+            bounds = image.getchannel("A").getbbox() or (0, 0, 1, 1)
+            save_png(image.crop(bounds), path)
+            stat = path.stat()
+            record = {"fingerprint": fingerprint, "inputs": inputs, "size": image.size, "bounds": bounds,
+                      "output": path.name, "outputSize": stat.st_size, "outputMtimeNs": stat.st_mtime_ns}
+        frames[name] = record
+    record = frames[name]
+    x, y = sprite_origin(sprite, canvas, record["size"])
+    left, top, right, bottom = record["bounds"]
+    return {"imageUrl": name, "x": x + left, "y": y + top, "width": right - left, "height": bottom - top}
 
 
 def resolve_background_path(value: Any, catalog: dict[str, Any], repo_root: Path) -> Path:
@@ -1148,6 +1242,13 @@ def collect_previous_owned_files(
             filename = f"{entry[key]}{suffix}"
             if is_safe_owned_filename(filename, suffix=suffix):
                 previous_owned[kind].add(filename)
+            if collection == "elements" and isinstance(entry.get("spriteLayers"), list):
+                for layer in entry["spriteLayers"]:
+                    name = layer.get("imageUrl") if isinstance(layer, dict) else None
+                    if isinstance(name, str) and name.startswith("sprite-") and is_safe_owned_filename(
+                        f"{name}.png", suffix=".png"
+                    ):
+                        previous_owned["images"].add(f"{name}.png")
     return previous_owned
 
 

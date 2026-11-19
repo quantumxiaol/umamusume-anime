@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -131,6 +132,72 @@ def test_deduplicates_visuals_and_subtitle_only_change_does_not_recompose(
     args.overwrite = True
     director.build_project(args)
     assert len(composed) == 2, "--overwrite rebuilds each unique frame once, not once per line"
+
+
+def test_motion_layers_match_baked_pose_and_reuse_assets_when_retimed(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _, catalog, characters = make_visual_fixture(tmp_path)
+    cutout = Image.new("RGBA", (16, 32))
+    cutout.paste((20, 210, 60, 255), (3, 5, 14, 29))
+    cutout.save(tmp_path / "listener.png")
+    line = dialogue_line("beat", subtitle_zh="一瞬间")
+    line["characters"] = [
+        {"speakerId": "hero", "slot": "center_left"},
+        {"speakerId": "listener", "sprite": "listener.png", "spriteX": 75, "spriteBottomOffset": -8},
+        {"speakerId": "hero", "spriteX": 99, "spriteY": 51},
+    ]
+    (tmp_path / "beat.mp3").write_bytes(b"fixture")
+    line["audio"] = "beat.mp3"
+    monkeypatch.setattr(director, "audio_duration_ms", lambda _: 800)
+    script = {"projectId": "Acting", "lines": [line, dialogue_line("next", subtitle_zh="回来")]}
+    path = tmp_path / "script.json"
+    args = build_args(script_path=path, content_root=tmp_path / "out",
+                      catalog_path=catalog, characters_root=characters)
+    args.line_gap_ms = 100
+    project = tmp_path / "out/Acting"
+
+    def build():
+        write_json(path, script)
+        director.build_project(args)
+        return json.loads((project / "timeline.json").read_text())
+
+    baseline = build()
+    with Image.open(project / "images" / f"{baseline['elements'][0]['imageUrl']}.png") as baked:
+        expected = baked.convert("RGB").tobytes()
+    listener = line["characters"][1]
+    listener["motion"] = {"type": "sway", "startMs": 280}
+    current = build()
+    assert current["text"] == baseline["text"]
+    assert current["audio"] == baseline["audio"]
+    assert current["elements"][1] == baseline["elements"][1]
+    shot = current["elements"][0]
+    assert shot["endMs"] == 900
+    moving, front = shot["spriteLayers"]
+    assert moving["motion"] == {"type": "sway", "startMs": 280, "endMs": 800}
+    assert "motion" not in front
+    with Image.open(project / "images" / f"{shot['imageUrl']}.png") as plate:
+        composed = plate.convert("RGBA")
+    for layer in shot["spriteLayers"]:
+        with Image.open(project / "images" / f"{layer['imageUrl']}.png") as sprite:
+            assert sprite.size == (layer["width"], layer["height"])
+            composed.alpha_composite(sprite, (layer["x"], layer["y"]))
+    assert composed.convert("RGB").tobytes() == expected
+    assets = {p: p.stat().st_mtime_ns for p in (project / "images").glob("*.png")}
+    listener["motion"] = {"type": "jump", "startMs": 100}
+    assert build()["elements"][0]["spriteLayers"][0]["motion"]["endMs"] == 660
+    assert assets == {p: p.stat().st_mtime_ns for p in (project / "images").glob("*.png")}
+    # Recover ownership from the published timeline if the manifest is lost.
+    (project / director.DIRECTOR_MANIFEST_FILENAME).unlink()
+    listener.pop("motion")
+    assert build() == baseline
+    assert not list((project / "images").glob("sprite-*.png"))
+
+
+@pytest.mark.parametrize("value", [{"type": "loop"}, {"type": "jump", "durationMs": 0},
+                                  {"type": "sway", "startMs": -1}, {"type": "nod", "startMs": 800}])
+def test_invalid_motion_identifies_line(value):
+    with pytest.raises(director.DirectorError, match="beat: motion"):
+        director.character_motion(value, "beat", 800)
 
 
 def test_audio_change_only_rebuilds_affected_audio_and_retimes_following_lines(

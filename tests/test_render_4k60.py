@@ -190,6 +190,23 @@ def test_timeline_still_requires_every_referenced_image(tmp_path: Path) -> None:
         renderer.validate_timeline(config)
 
 
+def test_sprite_layer_is_required_and_signed_for_resume(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    write_shared_image_timeline(config)
+    timeline = renderer.read_json_object(config.timeline_path)
+    layer = {"imageUrl": "actor", "x": 10, "y": 20, "width": 120, "height": 300}
+    timeline["elements"][0]["spriteLayers"] = [layer]
+    write_json(config.timeline_path, timeline)
+    with pytest.raises(renderer.RenderError, match="missing timeline image"):
+        renderer.validate_timeline(config)
+    image = config.project_root / "images/actor.png"
+    image.write_bytes(b"first")
+    info = renderer.validate_timeline(config)
+    signature = renderer.build_render_signature(config, info)
+    image.write_bytes(b"second")
+    assert renderer.build_render_signature(config, info) != signature
+
+
 def test_timeline_accepts_sparse_subtitle_and_audio_arrays(tmp_path: Path) -> None:
     config = make_config(tmp_path)
     write_json(

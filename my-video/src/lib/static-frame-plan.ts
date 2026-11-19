@@ -1,5 +1,7 @@
 import type { z } from "zod";
 import type { TimelineSchema } from "./types";
+import { cameraCutIndex } from "./camera-cut";
+import { motionProgress } from "./sprite-motion";
 import { storySubtitleTheme } from "./subtitle-theme";
 
 // Conservative frame equivalence for AIVideo: only the steady state of known
@@ -21,8 +23,15 @@ export function staticFramePlan(
       const from = (item.startMs * fps) / 1000 + intro;
       if (frame < from || frame >= (item.endMs * fps) / 1000 + intro) continue;
       layers.push(`image:${i}`);
+      const localMs = ((frame - from) / fps) * 1000;
+      if (item.cameraCuts?.length) {
+        layers.push(`cut:${cameraCutIndex(item.cameraCuts, localMs)}`);
+      }
       if (
         item.animations?.length ||
+        item.spriteLayers?.some(
+          ({ motion }) => motion && motionProgress(motion, localMs) !== null,
+        ) ||
         (item.enterTransition && item.enterTransition !== "none") ||
         (item.exitTransition && item.exitTransition !== "none")
       )

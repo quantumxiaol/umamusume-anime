@@ -508,6 +508,14 @@ def validate_timeline(config: RenderConfig) -> TimelineInfo:
         image_names.append(
             _safe_asset_name(element.get("imageUrl"), label=f"elements[{index}].imageUrl")
         )
+        layers = element.get("spriteLayers", [])
+        if not isinstance(layers, list):
+            raise RenderError(f"elements[{index}].spriteLayers must be an array")
+        for layer_index, layer in enumerate(layers):
+            if not isinstance(layer, dict):
+                raise RenderError(f"elements[{index}].spriteLayers[{layer_index}] must be an object")
+            image_names.append(_safe_asset_name(
+                layer.get("imageUrl"), label=f"elements[{index}].spriteLayers[{layer_index}].imageUrl"))
         element_ends[element_start] = element_end
         previous_end = element_end
 

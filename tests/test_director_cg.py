@@ -98,3 +98,47 @@ def test_no_cg_plan_is_backward_compatible(cg_project):
     manifest = json.loads((root / "out/Story/.director-manifest.json").read_text())
     assert "cgPlan" not in manifest
     assert all("eventCg" not in x for x in manifest["lines"].values())
+
+
+def test_cg_suppresses_character_motion(cg_project):
+    root, script, _, _, args = cg_project
+    script["lines"][1]["characters"] = [{"sprite": "unneeded.png", "motion": {"type": "jump"}}]
+    director.write_json(root / "script.json", script)
+    args.cg_plan = "cg.json"
+    director.build_project(args)
+    timeline = director.read_json(root / "out/Story/timeline.json")
+    assert "spriteLayers" not in timeline["elements"][1]
+
+
+def test_camera_cuts_reframe_the_final_stage_and_reuse_images_and_audio(cg_project):
+    root, source, _, _, args = cg_project
+    args.cg_plan = "cg.json"
+    director.build_project(args)
+    project = root / "out/Story"
+    before = director.read_json(project / "timeline.json")
+    assets = {p: p.stat().st_mtime_ns for directory in ("images", "audio") for p in (project / directory).iterdir()}
+    for line in source["lines"][:2]:  # normal stage, then an event CG
+        line["cameraCuts"] = [{"atMs": 215, "zoom": 1.6, "centerX": 0.3}, {"atMs": 800, "zoom": 1}]
+    director.write_json(root / "script.json", source)
+    director.build_project(args)
+    after = director.read_json(project / "timeline.json")
+    assert after["audio"] == before["audio"] and after["text"] == before["text"]
+    assert [e["imageUrl"] for e in after["elements"]] == [e["imageUrl"] for e in before["elements"]]
+    for element in after["elements"][:2]:
+        assert element["cameraCuts"] == [
+            {"atMs": 215, "zoom": 1.6, "centerX": 0.3, "centerY": 0.5},
+            {"atMs": 800, "zoom": 1, "centerX": 0.5, "centerY": 0.5},
+        ]
+    assert after["elements"][2:] == before["elements"][2:]
+    assert assets == {p: p.stat().st_mtime_ns for directory in ("images", "audio") for p in (project / directory).iterdir()}
+
+
+@pytest.mark.parametrize("cuts", [
+    [{"atMs": 1000, "zoom": 1}], [{"atMs": -1, "zoom": 1}],
+    [{"atMs": 0, "zoom": 1}, {"atMs": 0, "zoom": 2}],
+    [{"atMs": 0, "zoom": 0.5}], [{"atMs": 0, "zoom": 2, "centerY": 1.2}],
+    [{"atMs": 0, "zoom": float("nan")}],
+])
+def test_camera_cuts_reject_invalid_time_or_view(cuts):
+    with pytest.raises(director.DirectorError, match="l1: camera"):
+        director.camera_cuts_for_line(cuts, "l1", 1000)
