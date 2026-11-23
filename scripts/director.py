@@ -31,7 +31,19 @@ DIRECTOR_MANIFEST_VERSION = 1
 VISUAL_PIPELINE_VERSION = 1
 AUDIO_PIPELINE_VERSION = 1
 AUDIO_MP3_QUALITY = 2
-MOTION_DURATION_MS = {"jump": 560, "sway": 900, "nod": 480}
+MOTION_DURATION_MS = {"jump": 560, "sway": 900, "nod": 480, "tilt": 620, "spin": 850}
+# (duration in ms, lateral offset from the head, height from top, square size).
+# Spatial values use the visible sprite height so both outfits share a scale.
+EMOTION_MARKS = {
+    "anger": (850, -0.072, 0.108, 0.089),
+    "tears": (1400, 0.029, 0.178, 0.058),
+    "sweat": (1050, 0.075, 0.126, 0.083),
+    "surprise": (700, 0.095, 0.062, 0.103),
+    "sparkle": (1000, -0.105, 0.115, 0.103),
+    "confusion": (1100, 0.091, 0.070, 0.103),
+    "heart": (1100, 0.095, 0.099, 0.095),
+}
+EMOTION_MARK_DURATION_MS = {kind: settings[0] for kind, settings in EMOTION_MARKS.items()}
 
 
 @dataclass(frozen=True)
@@ -248,6 +260,7 @@ def build_project(args: argparse.Namespace) -> None:
     }
     characters_root = Path(args.characters_root)
     speaker_label_cache: dict[str, str] = {}
+    head_positions: dict[Path, float] = {}
     file_hash_cache: dict[tuple[str, int, int], str] = {}
     handled_visuals: set[str] = set()
     manifest_lines: dict[str, Any] = {}
@@ -330,22 +343,24 @@ def build_project(args: argparse.Namespace) -> None:
         )
         sprite_layers = []
         if not cg:
-            motions = [
-                character_motion(character.get("motion"), line_id, duration_ms)
-                for character in character_specs_for_line(line)
-            ]
-            first_moving = next((i for i, motion in enumerate(motions) if motion), len(motions))
-            # Bake everything underneath the first actor who moves. Actors in front
-            # must stay above that actor even when their own pose is static.
-            for sprite, motion in zip(visual_plan.sprites[first_moving:], motions[first_moving:]):
+            # Bake the actors below the first cue. Keep foreground actors above
+            # both a performing sprite and any marks attached to it.
+            for sprite, character in zip(visual_plan.sprites, character_specs_for_line(line)):
+                motion = character_motion(character.get("motion"), line_id, duration_ms)
+                mark = timed_cue(character.get("emotionMark"), "emotionMark", EMOTION_MARK_DURATION_MS, line_id, duration_ms)
+                if not (sprite_layers or motion or mark):
+                    continue
                 layer = export_sprite_layer(sprite, canvas_size, image_dir, previous_frames,
                                             manifest_frames, overwrite=args.overwrite)
                 owned_images.add(f"{layer['imageUrl']}.png")
                 if motion:
                     layer["motion"] = motion
+                if mark:
+                    layer["emotionMark"] = place_emotion_mark(
+                        mark, character["emotionMark"], sprite.source, layer, head_positions, line_id)
                 sprite_layers.append(layer)
             if sprite_layers:
-                visual_plan = replace(visual_plan, sprites=visual_plan.sprites[:first_moving])
+                visual_plan = replace(visual_plan, sprites=visual_plan.sprites[:-len(sprite_layers)])
         visual_inputs = visual_plan.fingerprint_inputs()
         visual_fingerprint = stable_fingerprint(visual_inputs)
         image_url = f"frame-{visual_fingerprint}"
@@ -617,19 +632,66 @@ def camera_cuts_for_line(value: Any, line_id: str, duration_ms: int) -> list[dic
     return cuts
 
 
-def character_motion(value: Any, line_id: str, duration_ms: int) -> dict[str, Any] | None:
+def timed_cue(value: Any, field: str, defaults: dict[str, int], line_id: str, duration_ms: int) -> dict[str, Any] | None:
     if value is None:
         return None
     kind = value.get("type") if isinstance(value, dict) else None
-    if not isinstance(kind, str) or kind not in MOTION_DURATION_MS:
-        raise DirectorError(f"{line_id}: motion.type must be one of {', '.join(MOTION_DURATION_MS)}")
+    if not isinstance(kind, str) or kind not in defaults:
+        raise DirectorError(f"{line_id}: {field}.type must be one of {', '.join(defaults)}")
     start = value.get("startMs", 0)
-    duration = value.get("durationMs", MOTION_DURATION_MS[kind])
+    duration = value.get("durationMs", defaults[kind])
     if type(start) is not int or not 0 <= start < duration_ms:
-        raise DirectorError(f"{line_id}: motion.startMs must be an integer within the line ({duration_ms} ms)")
+        raise DirectorError(f"{line_id}: {field}.startMs must be an integer within the line ({duration_ms} ms)")
     if type(duration) is not int or duration <= 0:
-        raise DirectorError(f"{line_id}: motion.durationMs must be a positive integer")
+        raise DirectorError(f"{line_id}: {field}.durationMs must be a positive integer")
     return {"type": kind, "startMs": start, "endMs": min(start + duration, duration_ms)}
+
+
+def character_motion(value: Any, line_id: str, duration_ms: int) -> dict[str, Any] | None:
+    cue = timed_cue(value, "motion", MOTION_DURATION_MS, line_id, duration_ms)
+    if cue and "direction" in value:
+        if cue["type"] not in ("sway", "tilt", "spin") or value["direction"] not in ("left", "right"):
+            raise DirectorError(f"{line_id}: motion.direction must be left or right for sway, tilt or spin")
+        cue["direction"] = value["direction"]
+    return cue
+
+
+def head_center_x(source: Path) -> float:
+    # The median opaque column at face height ignores canvas padding and most tails.
+    with Image.open(source) as image:
+        alpha = image.convert("RGBA").getchannel("A")
+    bounds = alpha.getbbox()
+    if not bounds:
+        return 0.5
+    left, top, right, bottom = bounds
+    height = bottom - top
+    band_top = top + int(height * 0.11)
+    band_bottom = max(band_top + 1, top + int(height * 0.22))
+    columns = alpha.crop((left, band_top, right, band_bottom)).resize((96, 1), Image.Resampling.BOX).tobytes()
+    total = sum(columns)
+    mass = 0
+    for x, weight in enumerate(columns):
+        mass += weight
+        if total and mass * 2 >= total:
+            return (x + 0.5) / len(columns)
+    return 0.5
+
+
+def place_emotion_mark(cue: dict, value: dict, source: Path, layer: dict, heads: dict[Path, float], line_id: str) -> dict:
+    _, offset, y, size = EMOTION_MARKS[cue["type"]]
+    for field in ("x", "y", "size"):
+        if field not in value:
+            continue
+        n = value[field]
+        if type(n) not in (int, float) or not math.isfinite(n) or (field == "size" and n <= 0):
+            raise DirectorError(f"{line_id}: emotionMark.{field} must be finite" + (" and positive" if field == "size" else ""))
+    if "x" in value:
+        x = value["x"]
+    else:
+        if source not in heads:
+            heads[source] = head_center_x(source)
+        x = heads[source] + offset * layer["height"] / layer["width"]
+    return {**cue, "x": x, "y": value.get("y", y), "size": value.get("size", size)}
 
 
 def sprite_height(sprite: ResolvedSprite, canvas_height: int) -> int:

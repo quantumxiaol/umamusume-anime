@@ -16,7 +16,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.workflow_io import digest, lines, read, sha256, write
+from scripts.workflow_io import digest, lines, read, sha256, sticker_files, write
 from my_tts.config import get_tts_settings
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -274,9 +274,10 @@ def preview(script: Path, output: Path, ids: list[str] | None, project: str | No
             continue
         if not re.fullmatch(r"[\w-]+", line_id):
             raise ValueError("Preview IDs must be safe filenames")
-        for frame in motion_preview_frames(shot, final_frame):
-            path = output / f"{line_id}.motion-{frame}.png"
-            plan.append({"id": line_id, "frame": frame, "output": str(path.resolve())})
+        for field, label in (("motion", "motion"), ("emotionMark", "mark")):
+            for frame in motion_preview_frames(shot, final_frame, field):
+                path = output / f"{line_id}.{label}-{frame}.png"
+                plan.append({"id": line_id, "frame": frame, "output": str(path.resolve())})
         for frame in camera_preview_frames(shot, final_frame):
             path = output / f"{line_id}.cut-{frame}.png"
             plan.append({"id": line_id, "frame": frame, "output": str(path.resolve())})
@@ -288,8 +289,10 @@ def preview(script: Path, output: Path, ids: list[str] | None, project: str | No
         bundle = scratch / "bundle"
         plan_path = scratch / "plan.json"
         write(plan_path, plan)
+        # This public tree contains a project symlink and vanishes after review.
+        # A persisted Webpack snapshot can point to a previous temporary tree.
         run(["pnpm", "exec", "remotion", "bundle", "src/index.ts", f"--public-dir={public.parent}",
-             f"--out-dir={bundle}", "--disable-git-source"], cwd=ROOT / "my-video")
+             f"--out-dir={bundle}", "--disable-git-source", "--bundle-cache=false"], cwd=ROOT / "my-video")
         composition = re.sub(r"[^a-zA-Z0-9\u4e00-\u9fff-]", "-", content.name)
         run(["pnpm", "exec", "tsx", "cli/preview-lines.ts", str(bundle), composition, str(plan_path)], cwd=ROOT / "my-video")
     result = {"timelineSha256": sha256(content / "timeline.json"), "stills": plan}
@@ -306,21 +309,21 @@ def camera_preview_frames(shot: dict, final_frame: int) -> list[int]:
     return sorted(frames)
 
 
-def motion_preview_frames(shot: dict, final_frame: int) -> list[int]:
-    # Compare the rest pose, the extremes and the landing at the final 60 fps.
+def motion_preview_frames(shot: dict, final_frame: int, field: str = "motion") -> list[int]:
+    # Compare the rest pose, the key pose or visible mark, and the return.
     first = math.ceil(60 + shot["startMs"] * 0.06)
     last = min(final_frame, math.ceil(60 + shot["endMs"] * 0.06) - 1)
     if first > last:
         return []
     frames = set()
     for layer in shot.get("spriteLayers", []):
-        cue = layer.get("motion")
+        cue = layer.get(field)
         if not cue:
             continue
         start = shot["startMs"] + cue["startMs"]
         duration = cue["endMs"] - cue["startMs"]
-        peaks = (0.3, 0.7) if cue["type"] == "sway" else (0.5,)
-        samples = [math.floor(60 + start * 0.06), math.ceil(60 + (start + duration) * 0.06)]
+        peaks = {"sway": (0.3, 0.7), "spin": (0.25, 0.5, 0.75)}.get(cue["type"], (0.5,))
+        samples = [math.ceil(60 + start * 0.06) - 1, math.ceil(60 + (start + duration) * 0.06)]
         samples.extend(round(60 + (start + duration * phase) * 0.06) for phase in peaks)
         frames.update(max(first, min(last, frame)) for frame in samples)
     return sorted(frames)
@@ -358,6 +361,7 @@ def visual_key(config: dict) -> str:
     paths = [content / "timeline.json"] + sorted((content / "images").glob("*.png"))
     paths += sorted((content / "audio").glob("*.mp3"))
     paths += [x for x in sorted((ROOT / "my-video/src").rglob("*")) if x.is_file()]
+    paths += sticker_files(ROOT, read(content / "timeline.json"))
     paths += [ROOT / "my-video" / x for x in ("remotion.config.ts", "package.json", "pnpm-lock.yaml")]
     if config.get("cgPlan"):
         plan = ROOT / config["cgPlan"]

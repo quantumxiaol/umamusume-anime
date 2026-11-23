@@ -10,6 +10,7 @@ import { cameraCutIndex, cameraOffset } from "../lib/camera-cut";
 import { spriteTransform } from "../lib/sprite-motion";
 import { BackgroundElement } from "../lib/types";
 import { calculateBlur, getImagePath } from "../lib/utils";
+import { EmotionMark } from "./EmotionMark";
 
 const EXTRA_SCALE = 0;
 
@@ -87,22 +88,32 @@ export const Background: React.FC<{
         style={{ width: "100%", height: "100%", display: "block" }}
       />
       {item.spriteLayers.map((layer, index) => (
-        <Img
+        <div
           key={index}
-          src={staticFile(getImagePath(project, layer.imageUrl))}
           style={{
             position: "absolute",
             left: layer.x * scaleX,
             top: layer.y * scaleY,
             width: layer.width * scaleX,
             height: layer.height * scaleY,
-            maxWidth: "none",
             transformOrigin: "50% 100%",
             transform: layer.motion
               ? spriteTransform(layer.motion, localMs)
               : undefined,
           }}
-        />
+        >
+          <Img
+            src={staticFile(getImagePath(project, layer.imageUrl))}
+            style={{ width: "100%", height: "100%", display: "block" }}
+          />
+          {layer.emotionMark && (
+            <EmotionMark
+              cue={layer.emotionMark}
+              localMs={localMs}
+              actorHeight={layer.height * scaleY}
+            />
+          )}
+        </div>
       ))}
     </div>
   );

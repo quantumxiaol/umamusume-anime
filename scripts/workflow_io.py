@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,21 @@ def read(path: Path) -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"Expected JSON object: {path}")
     return value
+
+
+def sticker_files(root: Path, timeline: dict) -> list[Path]:
+    """Only artwork actually used on screen belongs in a project's fingerprint."""
+    names = set()
+    for shot in timeline.get("elements", []):
+        for layer in shot.get("spriteLayers", []):
+            mark = layer.get("emotionMark")
+            if mark is None:
+                continue
+            kind = mark.get("type") if isinstance(mark, dict) else None
+            if not isinstance(kind, str) or not re.fullmatch("[a-z]+", kind):
+                raise ValueError(f"Invalid emotion mark type: {kind!r}")
+            names.add(kind)
+    return [root / "resource/manga_stickers/svg" / f"{kind}.svg" for kind in sorted(names)]
 
 
 def write(path: Path, value: Any) -> None:

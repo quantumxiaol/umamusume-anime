@@ -10,6 +10,7 @@ export function motionProgress(motion: SpriteMotion, localMs: number) {
 export function spriteTransform(motion: SpriteMotion, localMs: number) {
   const t = motionProgress(motion, localMs);
   if (t === null) return undefined;
+  const direction = motion.direction === "left" ? -1 : 1;
   switch (motion.type) {
     case "jump": {
       // Gather at the feet, travel in a single arc, then absorb the landing.
@@ -28,9 +29,16 @@ export function spriteTransform(motion: SpriteMotion, localMs: number) {
     case "sway": {
       // A broad first lean and a smaller return. Skew keeps both soles planted.
       const lean = Math.sin(2 * Math.PI * t) * Math.sin(Math.PI * t);
-      return `skewX(${-3.8 * (1 - 0.45 * t) * lean}deg)`;
+      return `skewX(${direction * -3.8 * (1 - 0.45 * t) * lean}deg)`;
     }
     case "nod":
       return `scaleY(${1 - 0.026 * Math.sin(Math.PI * t) ** 2})`;
+    case "tilt":
+      return `rotate(${direction * 5.5 * Math.sin(Math.PI * t) ** 2}deg)`;
+    case "spin": {
+      const turn = t * t * (3 - 2 * t);
+      const arc = Math.sin(2 * Math.PI * turn);
+      return `translateX(${direction * 3 * arc}%) rotateY(${direction * 360 * turn}deg)`;
+    }
   }
 }

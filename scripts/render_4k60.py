@@ -47,6 +47,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from my_tts.config import get_tts_settings
+from scripts.workflow_io import sticker_files
 
 
 RENDERER_VERSION = 2
@@ -151,6 +152,7 @@ class TimelineInfo:
     last_end_ms: int
     image_names: tuple[str, ...]
     audio_names: tuple[str, ...]
+    sticker_paths: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -581,11 +583,19 @@ def validate_timeline(config: RenderConfig) -> TimelineInfo:
         if not audio_path.is_file():
             raise RenderError(f"missing timeline audio: {audio_path}")
 
+    try:
+        stickers = sticker_files(config.repo_root, timeline)
+    except ValueError as exc:
+        raise RenderError(str(exc)) from exc
+    for sticker in stickers:
+        if not sticker.is_file():
+            raise RenderError(f"missing emotion mark: {sticker}")
     return TimelineInfo(
         item_count=len(elements),
         last_end_ms=previous_end,
         image_names=tuple(image_names),
         audio_names=tuple(audio_names),
+        sticker_paths=tuple(stickers),
     )
 
 
@@ -958,6 +968,9 @@ def bundle_command(config: RenderConfig, public_root: Path, bundle_root: Path) -
         f"--public-dir={public_root}",
         f"--out-dir={bundle_root}",
         "--disable-git-source",
+        # Temporary project symlinks must not enter Webpack's persistent snapshot.
+        # The resulting bundle is still shared by every chunk in this invocation.
+        "--bundle-cache=false",
     ]
 
 
@@ -1010,6 +1023,7 @@ def build_render_signature(config: RenderConfig, timeline: TimelineInfo) -> str:
     asset_paths = [
         *(config.project_root / "images" / f"{name}.png" for name in set(timeline.image_names)),
         *(config.project_root / "audio" / f"{name}.mp3" for name in set(timeline.audio_names)),
+        *timeline.sticker_paths,
     ]
     payload = {
         "rendererVersion": RENDERER_VERSION,

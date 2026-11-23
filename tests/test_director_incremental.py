@@ -185,19 +185,52 @@ def test_motion_layers_match_baked_pose_and_reuse_assets_when_retimed(tmp_path, 
     assets = {p: p.stat().st_mtime_ns for p in (project / "images").glob("*.png")}
     listener["motion"] = {"type": "jump", "startMs": 100}
     assert build()["elements"][0]["spriteLayers"][0]["motion"]["endMs"] == 660
+    listener["emotionMark"] = {"type": "tears", "startMs": 300, "x": 0.25, "size": 0.1}
+    both = build()["elements"][0]["spriteLayers"][0]
+    assert both["motion"]["type"] == "jump"
+    assert both["emotionMark"] == {"type": "tears", "startMs": 300, "endMs": 800, "x": 0.25, "y": 0.178, "size": 0.1}
+    listener.pop("motion")
+    listener["emotionMark"] = {"type": "sweat", "startMs": 500}
+    marked = build()
+    back, foreground = marked["elements"][0]["spriteLayers"]
+    assert "motion" not in back and foreground == front
+    assert back["imageUrl"] == moving["imageUrl"]
+    assert 0.5 < back["emotionMark"]["x"] < 0.85
+    assert marked["audio"] == baseline["audio"] and marked["text"] == baseline["text"]
     assert assets == {p: p.stat().st_mtime_ns for p in (project / "images").glob("*.png")}
     # Recover ownership from the published timeline if the manifest is lost.
     (project / director.DIRECTOR_MANIFEST_FILENAME).unlink()
-    listener.pop("motion")
+    listener.pop("emotionMark")
     assert build() == baseline
     assert not list((project / "images").glob("sprite-*.png"))
 
 
 @pytest.mark.parametrize("value", [{"type": "loop"}, {"type": "jump", "durationMs": 0},
-                                  {"type": "sway", "startMs": -1}, {"type": "nod", "startMs": 800}])
+                                  {"type": "sway", "startMs": -1}, {"type": "nod", "startMs": 800},
+                                  {"type": "spin", "direction": "up"}, {"type": "jump", "direction": "left"}])
 def test_invalid_motion_identifies_line(value):
     with pytest.raises(director.DirectorError, match="beat: motion"):
         director.character_motion(value, "beat", 800)
+
+
+def test_direction_and_mark_validation():
+    assert director.character_motion({"type": "tilt", "direction": "left"}, "L", 300) == {
+        "type": "tilt", "startMs": 0, "endMs": 300, "direction": "left"}
+    for value in ("heart", {"type": "spark"}, {"type": "tears", "startMs": True}, {"type": "sweat", "startMs": 300}):
+        with pytest.raises(director.DirectorError, match="L: emotionMark"):
+            director.timed_cue(value, "emotionMark", director.EMOTION_MARK_DURATION_MS, "L", 300)
+    for invalid in ({"size": 0}, {"x": float("inf")}, {"y": "left"}, {"x": True}):
+        with pytest.raises(director.DirectorError, match="L: emotionMark"):
+            director.place_emotion_mark({"type": "anger"}, invalid, Path("unused"), {}, {}, "L")
+
+
+def test_head_position_uses_visible_face_strip(tmp_path):
+    sprite = Image.new("RGBA", (100, 150))
+    sprite.paste("white", (60, 12, 80, 42))
+    sprite.paste("white", (10, 65, 74, 132))
+    path = tmp_path / "tail-and-head.png"
+    sprite.save(path)
+    assert director.head_center_x(path) == pytest.approx((70 - 10) / 70, abs=0.02)
 
 
 def test_audio_change_only_rebuilds_affected_audio_and_retimes_following_lines(

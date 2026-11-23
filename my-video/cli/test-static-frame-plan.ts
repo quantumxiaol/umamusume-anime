@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { cameraCutIndex, cameraOffset } from "../src/lib/camera-cut";
+import { markPhase } from "../src/lib/emotion-mark";
 import { staticFramePlan } from "../src/lib/static-frame-plan";
 import { spriteTransform } from "../src/lib/sprite-motion";
-import type { SpriteMotion, Timeline } from "../src/lib/types";
+import type { EmotionMarkCue, SpriteMotion, Timeline } from "../src/lib/types";
 import type { z } from "zod";
 import type { TimelineSchema } from "../src/lib/types";
 
@@ -44,6 +45,8 @@ const cues: SpriteMotion[] = [
   { type: "jump", startMs: 153, endMs: 713 },
   { type: "sway", startMs: 610, endMs: 1510 },
   { type: "nod", startMs: 1732, endMs: 2212 },
+  { type: "tilt", direction: "left", startMs: 2127, endMs: 2727 },
+  { type: "spin", startMs: 2760, endMs: 3610 },
 ];
 const gestures: Timeline = {
   shortTitle: "Cues",
@@ -70,6 +73,45 @@ for (const cue of cues) {
   assert.ok(spriteTransform(cue, (cue.startMs + cue.endMs) / 2));
   assert.equal(spriteTransform(cue, cue.endMs), undefined);
 }
+for (const type of ["sway", "tilt", "spin"] as const) {
+  const right = { type, startMs: 100, endMs: 900, direction: "right" as const };
+  assert.notEqual(
+    spriteTransform(right, 300),
+    spriteTransform({ ...right, direction: "left" }, 300),
+  );
+}
+const mark: EmotionMarkCue = {
+  type: "heart",
+  startMs: 483,
+  endMs: 2483,
+  x: 0.8,
+  y: 0.12,
+  size: 0.1,
+};
+const short: EmotionMarkCue = {
+  ...mark,
+  type: "tears",
+  startMs: 680,
+  endMs: 735,
+};
+assert.equal(markPhase(mark, 483 - 1e-10)?.phase, "enter");
+assert.equal(markPhase(mark, 613)?.phase, "hold");
+assert.equal(markPhase(mark, 2440)?.phase, "exit");
+assert.equal(markPhase(mark, 2483), null);
+assert.equal(markPhase(short, 706)?.phase, "hold");
+const actor = { imageUrl: "actor", x: 0, y: 0, width: 64, height: 128 };
+const marked: Timeline = {
+  ...gestures,
+  elements: [
+    {
+      ...gestures.elements[0],
+      spriteLayers: [
+        { ...actor, emotionMark: mark },
+        { ...actor, emotionMark: short, motion: cues[0] },
+      ],
+    },
+  ],
+};
 for (const fps of [30, 60]) {
   const start = fps + (17 * fps) / 1000;
   const poses = (frame: number) =>
@@ -88,8 +130,33 @@ for (const fps of [30, 60]) {
     }
   }
   assert.deepEqual(
-    staticFramePlan(gestures, fps, fps, fps * 4, fps * 5 - 1).representatives,
-    [fps * 4],
+    staticFramePlan(gestures, fps, fps, Math.ceil(fps * 4.7), fps * 5 - 1)
+      .representatives,
+    [Math.ceil(fps * 4.7)],
+  );
+  const markState = (frame: number) => {
+    const ms = ((frame - start) / fps) * 1000;
+    return [
+      markPhase(mark, ms),
+      markPhase(short, ms),
+      spriteTransform(cues[0], ms),
+    ];
+  };
+  for (const [first, last] of [
+    [0, 4 * fps],
+    [Math.floor(1.7 * fps), Math.floor(3.8 * fps)],
+  ]) {
+    const chunk = staticFramePlan(marked, fps, fps, first, last);
+    for (const [offset, index] of chunk.indices.entries()) {
+      assert.deepEqual(
+        markState(chunk.representatives[index]),
+        markState(first + offset),
+      );
+    }
+  }
+  assert.deepEqual(
+    staticFramePlan(marked, fps, fps, 2 * fps, 3 * fps).representatives,
+    [2 * fps],
   );
 }
 const cuts = [

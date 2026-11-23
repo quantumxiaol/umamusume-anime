@@ -20,9 +20,29 @@ const ElementAnimationSchema = TimelineElementSchema.extend({
 
 const SpriteMotionSchema = z
   .object({
-    type: z.enum(["jump", "sway", "nod"]),
+    type: z.enum(["jump", "sway", "nod", "tilt", "spin"]),
+    direction: z.enum(["left", "right"]).optional(),
     startMs: z.number().int().nonnegative(),
     endMs: z.number().int().positive(),
+  })
+  .refine(({ startMs, endMs }) => endMs > startMs);
+
+const EmotionMarkSchema = z
+  .object({
+    type: z.enum([
+      "anger",
+      "tears",
+      "sweat",
+      "surprise",
+      "sparkle",
+      "confusion",
+      "heart",
+    ]),
+    startMs: z.number().int().nonnegative(),
+    endMs: z.number().int().positive(),
+    x: z.number(),
+    y: z.number(),
+    size: z.number().positive(),
   })
   .refine(({ startMs, endMs }) => endMs > startMs);
 
@@ -33,6 +53,7 @@ const SpriteLayerSchema = z.object({
   width: z.number().int().positive(),
   height: z.number().int().positive(),
   motion: SpriteMotionSchema.optional(),
+  emotionMark: EmotionMarkSchema.optional(),
 });
 
 const CameraCutSchema = z.object({
@@ -99,6 +120,7 @@ export type BackgroundTransitionType = z.infer<
 export type TimelineElement = z.infer<typeof TimelineElementSchema>;
 export type ElementAnimation = z.infer<typeof ElementAnimationSchema>;
 export type SpriteMotion = z.infer<typeof SpriteMotionSchema>;
+export type EmotionMarkCue = z.infer<typeof EmotionMarkSchema>;
 export type CameraCut = z.infer<typeof CameraCutSchema>;
 export type BackgroundElement = z.infer<typeof BackgroundElementSchema>;
 export type SubtitleKind = z.infer<typeof SubtitleKindSchema>;

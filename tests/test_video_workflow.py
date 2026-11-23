@@ -147,6 +147,14 @@ def test_camera_stills_straddle_the_cut_at_fractional_sequence_starts():
     assert workflow.camera_preview_frames(shot, 118) == [61, 62, 89, 90, 91]
 
 
+def test_preview_captures_spin_and_listener_mark_independently():
+    shot = {"startMs": 0, "endMs": 1050, "spriteLayers": [
+        {"motion": {"type": "spin", "startMs": 0, "endMs": 800}},
+        {"emotionMark": {"type": "heart", "startMs": 200, "endMs": 1000}}]}
+    assert workflow.motion_preview_frames(shot, 122) == [60, 72, 84, 96, 108]
+    assert workflow.motion_preview_frames(shot, 122, "emotionMark") == [71, 96, 120]
+
+
 def test_pipeline_does_not_allow_overwrite_or_backend_override():
     config = {"script": "x", "tts": {"engine": "fishspeech", "url": "http://127.0.0.1:8002", "modelId": "s2", "args": ["--overwrite"]}}
     with pytest.raises(ValueError, match="override"):

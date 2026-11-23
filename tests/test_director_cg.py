@@ -102,7 +102,8 @@ def test_no_cg_plan_is_backward_compatible(cg_project):
 
 def test_cg_suppresses_character_motion(cg_project):
     root, script, _, _, args = cg_project
-    script["lines"][1]["characters"] = [{"sprite": "unneeded.png", "motion": {"type": "jump"}}]
+    script["lines"][1]["characters"] = [{"sprite": "unneeded.png", "motion": {"type": "jump"},
+                                        "emotionMark": {"type": "surprise"}}]
     director.write_json(root / "script.json", script)
     args.cg_plan = "cg.json"
     director.build_project(args)

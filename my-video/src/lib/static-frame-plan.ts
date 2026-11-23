@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import type { TimelineSchema } from "./types";
 import { cameraCutIndex } from "./camera-cut";
+import { markPhase } from "./emotion-mark";
 import { motionProgress } from "./sprite-motion";
 import { storySubtitleTheme } from "./subtitle-theme";
 
@@ -27,11 +28,15 @@ export function staticFramePlan(
       if (item.cameraCuts?.length) {
         layers.push(`cut:${cameraCutIndex(item.cameraCuts, localMs)}`);
       }
+      item.spriteLayers?.forEach(({ motion, emotionMark }, actor) => {
+        if (motion && motionProgress(motion, localMs) !== null) dynamic = true;
+        if (!emotionMark) return;
+        const phase = markPhase(emotionMark, localMs)?.phase;
+        if (phase === "hold") layers.push(`mark:${i}:${actor}`);
+        else if (phase) dynamic = true;
+      });
       if (
         item.animations?.length ||
-        item.spriteLayers?.some(
-          ({ motion }) => motion && motionProgress(motion, localMs) !== null,
-        ) ||
         (item.enterTransition && item.enterTransition !== "none") ||
         (item.exitTransition && item.exitTransition !== "none")
       )

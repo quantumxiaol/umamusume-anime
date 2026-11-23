@@ -277,6 +277,28 @@ def test_render_signature_is_independent_of_scheduling(tmp_path: Path) -> None:
     )
 
 
+def test_local_sticker_art_is_part_of_render_signature(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    write_shared_image_timeline(config)
+    timeline = renderer.validate_timeline(config)
+    initial = renderer.build_render_signature(config, timeline)
+    art = config.repo_root / "resource/manga_stickers/svg/tears.svg"
+    art.parent.mkdir(parents=True)
+    art.write_text("<svg/>")
+    assert initial == renderer.build_render_signature(config, timeline)
+    source = renderer.read_json_object(config.timeline_path)
+    frame = source["elements"][0]
+    frame["spriteLayers"] = [{"imageUrl": frame["imageUrl"], "emotionMark": {"type": "tears"}}]
+    write_json(config.timeline_path, source)
+    timeline = renderer.validate_timeline(config)
+    with_library = renderer.build_render_signature(config, timeline)
+    art.write_text("<svg><g/></svg>")
+    assert with_library != renderer.build_render_signature(config, timeline)
+    art.rename(art.with_suffix(".old"))
+    with pytest.raises(renderer.RenderError, match="missing emotion mark"):
+        renderer.validate_timeline(config)
+
+
 def test_parallel_workers_raise_memory_and_scratch_gates(tmp_path: Path) -> None:
     serial = make_config(tmp_path)
     two_outer = make_config(tmp_path, jobs=2)
@@ -308,6 +330,7 @@ def test_minimal_bundle_workspace_contains_only_target_project(tmp_path: Path) -
         assert bundle_root.parent == run_root
         command = renderer.bundle_command(config, public_root, bundle_root)
         assert f"--public-dir={public_root}" in command
+        assert "--bundle-cache=false" in command
         assert str(config.video_root / "public") not in command
 
     assert not run_root.exists()
