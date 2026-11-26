@@ -181,6 +181,37 @@ def test_timeline_accepts_shared_prepared_image(tmp_path: Path) -> None:
     assert info.audio_names == ("line001", "line002")
 
 
+def test_sentence_can_continue_across_adjacent_picture_cuts(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    write_shared_image_timeline(config)
+    timeline = renderer.read_json_object(config.timeline_path)
+    first, second = timeline["elements"]
+    timeline["elements"] = [
+        {**first, "endMs": 300}, {**first, "startMs": 300, "endMs": 700},
+        {**first, "startMs": 700}, second,
+    ]
+    write_json(config.timeline_path, timeline)
+    assert renderer.validate_timeline(config).audio_names == ("line001", "line002")
+
+
+@pytest.mark.parametrize("track", ["audio", "text"])
+@pytest.mark.parametrize("gap", [False, True])
+def test_sentence_cannot_cross_a_new_cue_or_a_gap(tmp_path: Path, track: str, gap: bool) -> None:
+    config = make_config(tmp_path)
+    write_shared_image_timeline(config)
+    timeline = renderer.read_json_object(config.timeline_path)
+    if gap:
+        first = timeline["elements"][0]
+        timeline["elements"][:1] = [{**first, "endMs": 300}, {**first, "startMs": 310}]
+    else:
+        timeline[track][0]["endMs"] = 1150
+    if track == "audio":
+        timeline["text"][0]["endMs"] = 150
+    write_json(config.timeline_path, timeline)
+    with pytest.raises(renderer.RenderError, match="timing exceeds element timing"):
+        renderer.validate_timeline(config)
+
+
 def test_timeline_still_requires_every_referenced_image(tmp_path: Path) -> None:
     config = make_config(tmp_path)
     write_shared_image_timeline(config)

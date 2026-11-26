@@ -521,6 +521,19 @@ def validate_timeline(config: RenderConfig) -> TimelineInfo:
         element_ends[element_start] = element_end
         previous_end = element_end
 
+    # A cutaway may change the picture mid-sentence. Extend cue coverage only
+    # across adjacent shots without a new subtitle or sound at the cut.
+    cue_starts = {
+        item["startMs"]
+        for track in (text, audio)
+        for item in track
+        if isinstance(item, dict) and _is_number(item.get("startMs"))
+    }
+    for start in reversed(element_ends):
+        end = element_ends[start]
+        if end not in cue_starts and end in element_ends:
+            element_ends[start] = element_ends[end]
+
     text_ids: list[str] = []
     text_by_start: dict[int, str | None] = {}
     for index, subtitle in enumerate(text):
