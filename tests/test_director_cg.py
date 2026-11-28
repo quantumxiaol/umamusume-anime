@@ -3,7 +3,7 @@ import json
 import pytest
 from PIL import Image
 
-from scripts import director
+from scripts import director, render_4k60
 
 
 @pytest.fixture
@@ -143,3 +143,123 @@ def test_camera_cuts_reframe_the_final_stage_and_reuse_images_and_audio(cg_proje
 def test_camera_cuts_reject_invalid_time_or_view(cuts):
     with pytest.raises(director.DirectorError, match="l1: camera"):
         director.camera_cuts_for_line(cuts, "l1", 1000)
+
+
+def test_timed_cg_rebuild_preserves_voice_captions_and_performance_clock(cg_project):
+    root, script, _, plan, args = cg_project
+    args.content_root = str(root / "my-video/public/content")
+    line = script["lines"][1]
+    line.update(characters=[{"speakerId": "hero", "sprite": "park.png", "motion": {"type": "jump"}}],
+                cameraCuts=[{"atMs": 250, "zoom": 2}])
+    director.write_json(root / "script.json", script)
+    director.build_project(args)
+    project = root / "my-video/public/content/Story"
+    before = director.read_json(project / "timeline.json")
+    audio_dates = {path: path.stat().st_mtime_ns for path in (project / "audio").iterdir()}
+    closeup = dict(plan["shots"][0], endLineId="l1", startOffsetMs=100, endOffsetMs=350)
+    second = dict(closeup, id="second", startOffsetMs=700, image="room.png")
+    del second["endOffsetMs"]
+    plan["schemaVersion"] = 2
+    plan["shots"] = [second, closeup]
+    director.write_json(root / "cg.json", plan)
+    args.cg_plan = "cg.json"
+    director.build_project(args)
+    after = director.read_json(project / "timeline.json")
+    assert after["audio"] == before["audio"] and after["text"] == before["text"]
+    stage, cut, resumed, last = after["elements"][1:5]
+    assert [(shot["startMs"], shot["endMs"]) for shot in (stage, cut, resumed, last)] == [
+        (1100, 1200), (1200, 1450), (1450, 1800), (1800, 2200)]
+    assert all(shot["sourceLineId"] == "l1" for shot in (stage, cut, resumed, last))
+    assert stage["id"] == "l1" and all("id" not in shot for shot in (cut, resumed, last))
+    assert before["elements"][1]["imageUrl"] == stage["imageUrl"] == resumed["imageUrl"] != cut["imageUrl"]
+    assert "spriteLayers" not in cut and "cameraCuts" not in cut
+    assert resumed["cueOffsetMs"] == 350 and resumed["cameraCuts"] == stage["cameraCuts"]
+    assert resumed["spriteLayers"] == stage["spriteLayers"]
+    assert after["elements"][5:] == before["elements"][2:]
+    config = render_4k60.RenderConfig(repo_root=root, project="Story", composition="Story",
+        output_slug="story", output_path=root / "story.mp4", tts_engine="fishspeech",
+        tts_url="http://127.0.0.1:8002", width=args.width, height=args.height)
+    assert render_4k60.validate_timeline(config).item_count == 7
+    director.build_project(args)
+    assert director.read_json(project / "timeline.json") == after
+    assert all(path.stat().st_mtime_ns == stamp for path, stamp in audio_dates.items())
+    args.cg_plan = None
+    director.build_project(args)
+    assert director.read_json(project / "timeline.json") == before
+    assert not (project / "images" / (cut["imageUrl"] + ".png")).exists()
+
+
+@pytest.mark.parametrize("offsets,message", [
+    ({"startOffsetMs": True}, "invalid insert"), ({"endOffsetMs": 0}, "invalid insert"),
+    ({"startOffsetMs": 700, "endOffsetMs": 500}, "invalid insert"),
+    ({"endOffsetMs": 1001}, "outside"), ({"startOffsetMs": 1000}, "outside"),
+    ({"endLineId": "l2", "startOffsetMs": 10}, "single line"),
+])
+def test_invalid_insert_aborts_before_publishing_timeline(cg_project, offsets, message):
+    root, _, _, plan, args = cg_project
+    director.build_project(args)
+    path = root / "out/Story/timeline.json"
+    before = path.read_bytes()
+    plan["schemaVersion"] = 2
+    plan["shots"][0].update({"endLineId": "l1", **offsets})
+    director.write_json(root / "cg.json", plan)
+    args.cg_plan = "cg.json"
+    with pytest.raises(director.DirectorError, match=message):
+        director.build_project(args)
+    assert path.read_bytes() == before
+
+
+def test_unversioned_offsets_and_overlapping_inserts_are_not_silently_applied(cg_project):
+    root, script, catalog, plan, _ = cg_project
+    insert = dict(plan["shots"][0], endLineId="l1", endOffsetMs=500)
+    plan["shots"] = [insert]
+    for version, extra, expected in ((1, [], "schemaVersion 2"),
+                                     (2, [dict(insert, id="collision", startOffsetMs=200)], "overlapping")):
+        plan.update(schemaVersion=version, shots=[insert, *extra])
+        director.write_json(root / "cg.json", plan)
+        with pytest.raises(director.DirectorError, match=expected):
+            director.load_cg_plan(root / "cg.json", script=script, lines=script["lines"], catalog=catalog, repo_root=root)
+
+
+def test_blanket_neutral_overrides_warn_in_soft_mode(cg_project, capsys):
+    root, script, _, _, args = cg_project
+    for line, speaker in zip(script["lines"], ("A", "B", "A", "B")):
+        line.update(speakerId=speaker, focus="neutral",
+                    characters=[{"speakerId": "A", "sprite": "cg.png"}, {"speakerId": "B", "sprite": "park.png"}])
+    director.write_json(root / "script.json", script)
+    args.dialogue_focus = "soft"
+    director.build_project(args)
+    assert "all 4 paired dialogue lines have neutral focus" in capsys.readouterr().err
+
+
+def test_soft_two_shot_hands_off_light_without_moving_the_actors(cg_project):
+    root, script, _, _, args = cg_project
+    for line, speaker in zip(script["lines"], ("A", "B", "Voice-over", "A")):
+        line.update(speakerId=speaker, type="narration" if speaker == "Voice-over" else "dialogue",
+                    characters=[{"speakerId": "A", "slot": "left", "sprite": "park.png"},
+                                {"speakerId": "B", "slot": "right", "sprite": "cg.png"}])
+    script["lines"][-1]["focus"] = "neutral"
+    director.write_json(root / "script.json", script)
+    args.dialogue_focus = "soft"
+    director.build_project(args)
+    shots = director.read_json(root / "out/Story/timeline.json")["elements"]
+    assert len({shot["imageUrl"] for shot in shots}) == 1
+    poses = [[{key: value for key, value in layer.items() if key != "speakerFocus"}
+              for layer in shot["spriteLayers"]] for shot in shots]
+    assert all(pose == poses[0] for pose in poses)
+    dim = director.PAIRED_LISTENER_BRIGHTNESS
+    bright, listener = shots[0]["spriteLayers"]
+    assert "speakerFocus" not in bright and listener["speakerFocus"] == {"from": dim, "to": dim, "durationMs": 0}
+    assert [layer["speakerFocus"] for layer in shots[1]["spriteLayers"]] == [
+        {"from": 1, "to": dim, "durationMs": 160}, {"from": dim, "to": 1, "durationMs": 160}]
+    assert shots[2]["spriteLayers"][0]["speakerFocus"]["to"] == dim
+    assert shots[3]["spriteLayers"][0]["speakerFocus"]["to"] == 1
+    script["lines"][1]["sceneId"] = "another_scene"
+    director.write_json(root / "script.json", script)
+    director.build_project(args)
+    new_scene = director.read_json(root / "out/Story/timeline.json")["elements"][1]
+    assert new_scene["spriteLayers"][0]["speakerFocus"] == {"from": dim, "to": dim, "durationMs": 0}
+    args.no_auto_focus = True
+    director.build_project(args)
+    unlit = director.read_json(root / "out/Story/timeline.json")["elements"]
+    assert all("spriteLayers" not in shot for shot in unlit)

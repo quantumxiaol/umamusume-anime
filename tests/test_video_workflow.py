@@ -47,6 +47,56 @@ def test_locate_text_and_unknown_id(project):
         workflow.locate(project, query)
 
 
+def test_locate_unsubtitled_audio_visual_hold_and_following_lines(project):
+    script = read(project)
+    script["lines"][1:1] = [{"id": "flute"}, {"id": "look"}]
+    write(project, script)
+    timeline = {"text": [{"id": "a", "startMs": 0, "endMs": 800},
+                         {"id": "b", "startMs": 2600, "endMs": 3000}],
+                "audio": [{"audioUrl": "a", "startMs": 0, "endMs": 900},
+                          {"audioUrl": "flute", "startMs": 1000, "endMs": 1900}],
+                "elements": [{"startMs": 0, "endMs": 1000}, {"startMs": 1000, "endMs": 1400},
+                             {"startMs": 1400, "endMs": 2000, "sourceLineId": "flute"},
+                             {"id": "look", "startMs": 2000, "endMs": 2600}, {"startMs": 2600, "endMs": 3000}]}
+    write(project.parent / "my-video/public/content/Demo/timeline.json", timeline)
+    query = args()
+    for timestamp, expected in (("1.85", ("a", False)), ("1.95", ("a", True)), ("2", ("flute", False)),
+                                ("2.5", ("flute", False)), ("2.95", ("flute", True)),
+                                ("3", ("look", False)), ("3.6", ("b", False))):
+        query.at = timestamp
+        result, = workflow.locate(project, query)["lines"]
+        assert (result["id"], result["inGap"]) == expected
+        if result["id"] == "flute":
+            assert (result["videoStartMs"], result["videoEndMs"]) == (2000, 2900)
+            assert not result["scriptSubtitlesMatchTimeline"]
+
+
+def test_timed_insert_preview_straddles_cuts_and_uses_original_cue_clock(tmp_path):
+    shot = {"startMs": 0, "endMs": 300, "imageUrl": "stage", "sourceLineId": "beat",
+            "cameraCuts": [{"atMs": 700}], "spriteLayers": [
+            {"motion": {"type": "jump", "startMs": 600, "endMs": 800}},
+            {"speakerFocus": {"from": .76, "to": 1, "durationMs": 160}}]}
+    timeline = {"elements": [shot, {"startMs": 300, "endMs": 600, "sourceLineId": "beat"},
+                             {**shot, "startMs": 600, "endMs": 1000, "cueOffsetMs": 600}],
+                "text": [], "audio": [{"audioUrl": "beat", "startMs": 0, "endMs": 1000}]}
+    plan = workflow.preview_plan(timeline, tmp_path, None)
+    names = {Path(still["output"]).name for still in plan}
+    assert {"beat.cut-77.png", "beat.cut-78.png", "beat.cut-95.png", "beat.cut-96.png",
+            "beat.cut-101.png", "beat.cut-102.png", "beat.motion-102.png", "beat.focus-65.png"} <= names
+    assert len(plan) == len(names)
+    assert all(still["frame"] < 120 for still in plan)
+
+
+def test_cut_return_at_voice_end_keeps_gap_associated_with_its_line():
+    timeline = {"elements": [{"sourceLineId": "a", "startMs": 0, "endMs": 500},
+                             {"sourceLineId": "a", "startMs": 500, "endMs": 900},
+                             {"sourceLineId": "a", "startMs": 900, "endMs": 1000},
+                             {"startMs": 1000, "endMs": 2000}],
+                "text": [], "audio": [{"audioUrl": "a", "startMs": 0, "endMs": 900},
+                                      {"audioUrl": "b", "startMs": 1000, "endMs": 2000}]}
+    assert workflow.line_intervals(timeline) == {"a": (0, 900, 1000), "b": (1000, 2000, 2000)}
+
+
 def test_locate_qc_hash_must_match(project):
     write(project.parent / "story_audio_qc/qc_report.json", {"lines": [{"id": "a", "sha256": "wrong", "status": "pass"}]})
     assert workflow.locate(project, args())["lines"][0]["qcMatchesAudio"] is False
@@ -184,8 +234,10 @@ def pipeline(project, monkeypatch):
     monkeypatch.setattr(workflow.subprocess, "run", qc)
     monkeypatch.setattr(workflow, "subtitle_check", lambda script, output, project: write(output, {"flagged": []}))
     def preview(script, output, ids, project):
-        write(output / "preview.json", {"stills": ids})
+        report = {"stills": [{"id": "a", "output": str(output / "a.png")}]}
+        write(output / "preview.json", report)
         (output / "a.png").write_bytes(b"still")
+        return report
     monkeypatch.setattr(workflow, "preview", preview)
     return config_path, keys, commands
 
@@ -231,12 +283,14 @@ def test_cg_config_forwarding_and_boundary_previews(pipeline):
     plan = config_path.parent / "cg.json"
     write(plan, {"shots": [{"startLineId": "a", "endLineId": "a", "image": "cg.png"}]})
     config["cgPlan"] = str(plan)
+    config["dialogueFocus"] = "soft"
     write(config_path, config)
     workflow.workflow(pipeline_args(config_path))
     workflow.workflow(pipeline_args(config_path, "approve", stage="audio"))
     workflow.workflow(pipeline_args(config_path))
     command = next(c for c in commands if "director.py" in " ".join(c))
     assert command[command.index("--cg-plan") + 1] == str(plan)
+    assert command[command.index("--dialogue-focus") + 1] == "soft"
     assert workflow.cg_preview_ids(config) == ["a", "b"]
 
 
@@ -265,6 +319,18 @@ def test_pipeline_changed_preview_cannot_be_approved(pipeline):
     (config.with_suffix(".work") / "stills/a.png").write_bytes(b"changed preview")
     with pytest.raises(ValueError, match="previews changed"):
         workflow.workflow(pipeline_args(config, "approve", stage="visual"))
+
+
+def test_old_cut_stills_do_not_become_part_of_new_review(pipeline):
+    config, _, _ = pipeline
+    workflow.workflow(pipeline_args(config))
+    workflow.workflow(pipeline_args(config, "approve", stage="audio"))
+    stale = config.with_suffix(".work") / "stills/a.cut-123.png"
+    stale.parent.mkdir(exist_ok=True)
+    stale.write_bytes(b"old cut")
+    workflow.workflow(pipeline_args(config))
+    assert str(stale) not in read(config.with_suffix(".work") / "state.json")["visualReports"]
+    assert stale.read_bytes() == b"old cut"
 
 
 def test_pipeline_failure_cannot_reuse_old_qc_report(pipeline, monkeypatch):

@@ -24,6 +24,8 @@ DEFAULT_SPRITE_SCALE = 0.92
 ACTIVE_SPRITE_SCALE_MULTIPLIER = 1.04
 INACTIVE_SPRITE_SCALE_MULTIPLIER = 0.97
 INACTIVE_SPRITE_BRIGHTNESS = 0.68
+PAIRED_LISTENER_BRIGHTNESS = 0.76
+FOCUS_HANDOFF_MS = 160
 MAX_SUBTITLE_LINES = 2
 MAX_SUBTITLE_DISPLAY_WIDTH = 108
 DIRECTOR_MANIFEST_FILENAME = ".director-manifest.json"
@@ -106,27 +108,34 @@ class EventCG:
     id: str
     image: Path
     scene_id: str
+    start_offset: int = 0
+    end_offset: int | None = None
+
+    @property
+    def whole_line(self) -> bool:
+        return self.start_offset == 0 and self.end_offset is None
 
 
 def load_cg_plan(
     path: Path, *, script: dict[str, Any], lines: list[dict[str, Any]],
     catalog: dict[str, Any], repo_root: Path,
-) -> dict[str, EventCG]:
+) -> dict[str, list[EventCG]]:
     """Resolve a sidecar into inclusive, scene-bound stable-line overrides.
 
     This validates declared scene continuity, not the semantic contents of an
     illustration. The latter still needs visual review against the background.
     """
     plan = read_json(path)
-    if plan.get("schemaVersion") != 1 or not isinstance(plan.get("shots"), list):
-        raise DirectorError("CG plan requires schemaVersion=1 and a shots array")
+    version = plan.get("schemaVersion")
+    if type(version) is not int or version not in (1, 2) or not isinstance(plan.get("shots"), list):
+        raise DirectorError("CG plan requires schemaVersion 1 or 2 and a shots array")
     if plan.get("projectId") != script.get("projectId") or not plan.get("projectId"):
         raise DirectorError("CG plan projectId must match the source script")
     ids = [line.get("id") for line in lines]
     if any(not isinstance(x, str) or not x for x in ids) or len(set(ids)) != len(ids):
         raise DirectorError("CG plans require explicit unique stable line IDs")
     positions = {value: index for index, value in enumerate(ids)}
-    resolved: dict[str, EventCG] = {}
+    resolved: dict[str, list[EventCG]] = {}
     shot_ids: set[str] = set()
     for shot in plan["shots"]:
         fields = ("id", "startLineId", "endLineId", "sceneId", "background", "image")
@@ -147,15 +156,29 @@ def load_cg_plan(
                 source.verify()
         except (OSError, ValueError) as exc:
             raise DirectorError(f"Invalid CG image {image}: {exc}") from exc
-        cg = EventCG(shot["id"], image, shot["sceneId"])
+        start_offset = shot.get("startOffsetMs", 0)
+        end_offset = shot.get("endOffsetMs")
+        if "startOffsetMs" in shot or "endOffsetMs" in shot:
+            if version != 2:
+                raise DirectorError(f"CG {shot['id']}: timed inserts require schemaVersion 2")
+            if start != end:
+                raise DirectorError(f"CG {shot['id']}: timed inserts require a single line")
+            if type(start_offset) is not int or start_offset < 0 or (
+                "endOffsetMs" in shot and (type(end_offset) is not int or end_offset <= start_offset)
+            ):
+                raise DirectorError(f"CG {shot['id']}: invalid insert offsets at {start}")
+        cg = EventCG(shot["id"], image, shot["sceneId"], start_offset, end_offset)
         for line in lines[positions[start]:positions[end] + 1]:
             line_id = line["id"]
-            if line_id in resolved:
-                raise DirectorError(f"overlapping CG shots at line {line_id}")
             actual_bg = resolve_background_path(line.get("background"), catalog, repo_root).resolve()
             if line.get("sceneId") != shot["sceneId"] or actual_bg != expected_bg:
                 raise DirectorError(f"CG {shot['id']}: scene/background mismatch at {line_id}")
-            resolved[line_id] = cg
+            resolved.setdefault(line_id, []).append(cg)
+    for line_id, shots in resolved.items():
+        shots.sort(key=lambda shot: shot.start_offset)
+        for before, after in zip(shots, shots[1:]):
+            if before.end_offset is None or after.start_offset < before.end_offset:
+                raise DirectorError(f"overlapping CG shots at line {line_id}")
     return resolved
 
 
@@ -186,6 +209,8 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--script", required=True, help="Structured script JSON.")
     build.add_argument("--project", help="Output project slug. Defaults to script projectId or file stem.")
     build.add_argument("--cg-plan", help="Optional scene-bound event CG sidecar; script and audio stay unchanged.")
+    build.add_argument("--dialogue-focus", choices=("classic", "soft"), default="classic",
+                       help="Keep classic baked focus or gently hand off brightness in a fixed two-shot.")
     build.add_argument("--content-root", default=str(DEFAULT_CONTENT_ROOT), help="Remotion content root.")
     build.add_argument("--background-catalog", default=str(DEFAULT_BACKGROUND_CATALOG), help="Background catalog JSON.")
     build.add_argument("--characters-root", default=str(DEFAULT_CHARACTERS_ROOT), help="Character assets root.")
@@ -262,12 +287,37 @@ def build_project(args: argparse.Namespace) -> None:
     speaker_label_cache: dict[str, str] = {}
     head_positions: dict[Path, float] = {}
     file_hash_cache: dict[tuple[str, int, int], str] = {}
-    handled_visuals: set[str] = set()
     manifest_lines: dict[str, Any] = {}
     manifest_frames: dict[str, Any] = {}
     owned_images: set[str] = set()
     owned_audio: set[str] = set()
 
+    def frame_for(plan: VisualPlan) -> str:
+        inputs = plan.fingerprint_inputs()
+        fingerprint = stable_fingerprint(inputs)
+        name = f"frame-{fingerprint}"
+        if name not in manifest_frames:
+            path = image_dir / f"{name}.png"
+            if args.overwrite or not cached_frame_is_current(
+                previous_frames.get(name), expected_fingerprint=fingerprint, destination=path,
+            ):
+                compose_resolved_frame(plan=plan, destination=path)
+            stat = path.stat()
+            manifest_frames[name] = {
+                "fingerprint": fingerprint, "inputs": inputs,
+                "sources": plan.source_details(repo_root=repo_root), "output": path.name,
+                "outputSize": stat.st_size, "outputMtimeNs": stat.st_mtime_ns,
+            }
+            owned_images.add(path.name)
+        return name
+
+    def cg_stage(shot: EventCG) -> VisualPlan:
+        return VisualPlan(shot.image, file_sha256(shot.image, cache=file_hash_cache), (), canvas_size)
+
+    focus_mode = getattr(args, "dialogue_focus", "classic")
+    previous_stage = None
+    previous_levels = ()
+    paired_dialogues = neutral_dialogues = 0
     line_ids: set[str] = set()
     for index, line in enumerate(lines, start=1):
         line_id = str(line.get("id") or f"l{index:03d}")
@@ -326,33 +376,53 @@ def build_project(args: argparse.Namespace) -> None:
             duration_ms = estimated_duration_ms(line)
 
         camera_cuts = camera_cuts_for_line(line.get("cameraCuts"), line_id, duration_ms)
-        cg = cg_lines.get(line_id)
+        shots = cg_lines.get(line_id, [])
+        for shot in shots:
+            if shot.start_offset >= duration_ms or (shot.end_offset is not None and shot.end_offset > duration_ms):
+                raise DirectorError(f"CG {shot.id}: insert outside {line_id} ({duration_ms} ms); recheck the cut")
+        cg = shots[0] if shots and shots[0].whole_line else None
+        characters = [] if cg else character_specs_for_line(line)
+        actors = tuple(normalize_speaker_id(str(actor.get("speakerId") or actor.get("id") or "")).lower()
+                       for actor in characters)
+        soft_pair = (focus_mode == "soft" and not args.no_auto_focus and len(actors) == 2
+                     and all(actors) and actors[0] != actors[1])
         # A CG replaces the whole stage; never overlay or focus the old sprites.
-        visual_plan = VisualPlan(
-            background=cg.image,
-            background_sha256=file_sha256(cg.image, cache=file_hash_cache),
-            sprites=(), canvas_size=canvas_size,
-        ) if cg else resolve_visual_plan(
+        visual_plan = cg_stage(cg) if cg else resolve_visual_plan(
             line=line,
             catalog=catalog,
             characters_root=characters_root,
             repo_root=repo_root,
             canvas_size=canvas_size,
-            auto_focus=not args.no_auto_focus,
+            auto_focus=not args.no_auto_focus and not soft_pair,
             file_hash_cache=file_hash_cache,
         )
+        focus_cues = ()
+        if soft_pair:
+            stage = (line.get("sceneId"), actors, visual_plan)
+            prior = previous_levels if previous_stage == stage else ()
+            focus_cues, previous_levels = pair_focus_cues(line, characters, actors, prior, duration_ms)
+            if line.get("type") != "narration" and normalize_speaker_id(str(line.get("speakerId") or "")).lower() in actors:
+                paired_dialogues += 1
+                neutral_dialogues += all(level == 1.0 for level in previous_levels)
+            picture_length = duration_ms + (args.line_gap_ms if index < len(lines) else 0)
+            ends_on_insert = shots and shots[-1].end_offset in (None, picture_length)
+            previous_stage = None if ends_on_insert else stage
+        else:
+            previous_stage = None
         sprite_layers = []
         if not cg:
             # Bake the actors below the first cue. Keep foreground actors above
             # both a performing sprite and any marks attached to it.
-            for sprite, character in zip(visual_plan.sprites, character_specs_for_line(line)):
+            for actor_index, (sprite, character) in enumerate(zip(visual_plan.sprites, characters)):
                 motion = character_motion(character.get("motion"), line_id, duration_ms)
                 mark = timed_cue(character.get("emotionMark"), "emotionMark", EMOTION_MARK_DURATION_MS, line_id, duration_ms)
-                if not (sprite_layers or motion or mark):
+                if not (soft_pair or sprite_layers or motion or mark):
                     continue
                 layer = export_sprite_layer(sprite, canvas_size, image_dir, previous_frames,
                                             manifest_frames, overwrite=args.overwrite)
                 owned_images.add(f"{layer['imageUrl']}.png")
+                if soft_pair and focus_cues[actor_index]:
+                    layer["speakerFocus"] = focus_cues[actor_index]
                 if motion:
                     layer["motion"] = motion
                 if mark:
@@ -361,50 +431,27 @@ def build_project(args: argparse.Namespace) -> None:
                 sprite_layers.append(layer)
             if sprite_layers:
                 visual_plan = replace(visual_plan, sprites=visual_plan.sprites[:-len(sprite_layers)])
-        visual_inputs = visual_plan.fingerprint_inputs()
-        visual_fingerprint = stable_fingerprint(visual_inputs)
-        image_url = f"frame-{visual_fingerprint}"
-        image_path = image_dir / f"{image_url}.png"
-        owned_images.add(image_path.name)
-
-        if visual_fingerprint not in handled_visuals:
-            previous_frame = previous_frames.get(image_url)
-            frame_is_current = (
-                not args.overwrite
-                and cached_frame_is_current(
-                    previous_frame,
-                    expected_fingerprint=visual_fingerprint,
-                    destination=image_path,
-                )
-            )
-            if not frame_is_current:
-                compose_resolved_frame(plan=visual_plan, destination=image_path)
-            handled_visuals.add(visual_fingerprint)
-
-        manifest_frames[image_url] = {
-            "fingerprint": visual_fingerprint,
-            "inputs": visual_inputs,
-            "sources": visual_plan.source_details(repo_root=repo_root),
-            "output": image_path.name,
-            "outputSize": image_path.stat().st_size,
-            "outputMtimeNs": image_path.stat().st_mtime_ns,
-        }
+        image_url = frame_for(visual_plan)
+        visual_fingerprint = manifest_frames[image_url]["fingerprint"]
 
         start_ms = current_ms
         end_ms = current_ms + duration_ms
         next_start_ms = end_ms + (args.line_gap_ms if index < len(lines) else 0)
-        timeline["elements"].append(
-            {
-                "startMs": start_ms,
-                "endMs": next_start_ms,
-                "imageUrl": image_url,
-                "enterTransition": "none",
-                "exitTransition": "none",
-                **({"id": line_id} if sprite_layers or camera_cuts else {}),
-                **({"spriteLayers": sprite_layers} if sprite_layers else {}),
-                **({"cameraCuts": camera_cuts} if camera_cuts else {}),
-            }
-        )
+        stage_element = {
+            "startMs": start_ms, "endMs": next_start_ms, "imageUrl": image_url,
+            "enterTransition": "none", "exitTransition": "none",
+            **({"id": line_id} if sprite_layers or camera_cuts or (
+                not audio_record and not any(structured_subtitle_text(line))) else {}),
+            **({"spriteLayers": sprite_layers} if sprite_layers else {}),
+            **({"cameraCuts": camera_cuts} if camera_cuts else {}),
+        }
+        inserts = [
+            {"id": shot.id, "startMs": shot.start_offset,
+             "endMs": shot.end_offset if shot.end_offset is not None else next_start_ms - start_ms,
+             "imageUrl": frame_for(cg_stage(shot))}
+            for shot in shots if not cg
+        ]
+        timeline["elements"].extend(split_picture(stage_element, line_id, inserts))
         if audio_record is not None:
             timeline["audio"].append({"startMs": start_ms, "endMs": end_ms, "audioUrl": line_id})
 
@@ -439,6 +486,10 @@ def build_project(args: argparse.Namespace) -> None:
         if cg:
             manifest_line["eventCg"] = {"id": cg.id, "sceneId": cg.scene_id,
                                        "image": display_path(cg.image, repo_root=repo_root)}
+        if inserts:
+            manifest_line["inserts"] = inserts
+            manifest_line["visualFingerprint"] = stable_fingerprint(
+                {"stage": manifest_line["visualFingerprint"], "inserts": inserts})
         if audio_record is not None:
             manifest_line["audio"] = audio_record
         manifest_lines[line_id] = manifest_line
@@ -453,6 +504,7 @@ def build_project(args: argparse.Namespace) -> None:
             "width": canvas_size[0],
             "height": canvas_size[1],
             "autoFocus": not args.no_auto_focus,
+            "dialogueFocus": focus_mode,
             "lineGapMs": args.line_gap_ms,
         },
         "lines": manifest_lines,
@@ -482,6 +534,9 @@ def build_project(args: argparse.Namespace) -> None:
         current_owned={"images": owned_images, "audio": owned_audio},
     )
     write_json(manifest_path, manifest)
+    if paired_dialogues > 1 and paired_dialogues == neutral_dialogues:
+        print(f"warning: all {paired_dialogues} paired dialogue lines have neutral focus; "
+              "remove blanket focus=neutral from lines/characters to see the speaker handoff", file=sys.stderr)
     print(f"project:    {project}")
     print(f"images:     {image_dir}")
     print(f"audio:      {audio_dir}")
@@ -495,6 +550,33 @@ def list_backgrounds(args: argparse.Namespace) -> None:
         name_zh = item.get("name_zh", "")
         variant = item.get("variant", "")
         print(f"{key}\t{name_zh}\t{variant}\t{source}")
+
+
+def split_picture(stage: dict, line_id: str, inserts: list[dict]) -> list[dict]:
+    if not inserts:
+        return [stage]
+    start = stage["startMs"]
+    cursor = 0
+    segments = []
+
+    def add_base(end: int) -> None:
+        if cursor < end:
+            base = {**stage, "startMs": start + cursor, "endMs": start + end,
+                    "sourceLineId": line_id}
+            if cursor:
+                base["cueOffsetMs"] = cursor
+                base.pop("id", None)
+            segments.append(base)
+
+    for insert in inserts:
+        add_base(insert["startMs"])
+        segments.append({"sourceLineId": line_id, "imageUrl": insert["imageUrl"],
+                         "startMs": start + insert["startMs"], "endMs": start + insert["endMs"],
+                         "enterTransition": "none", "exitTransition": "none"})
+        cursor = insert["endMs"]
+    add_base(stage["endMs"] - start)
+    segments[0]["id"] = line_id
+    return segments
 
 
 def flatten_lines(script: dict[str, Any]) -> list[dict[str, Any]]:
@@ -787,6 +869,22 @@ def character_specs_for_line(line: dict[str, Any]) -> list[dict[str, Any]]:
     if speaker_id and line_type != "narration":
         return [dict(line)]
     return []
+
+
+def pair_focus_cues(line: dict, characters: list[dict], actors: tuple[str, ...],
+                    prior: tuple[float, ...], duration_ms: int) -> tuple[list, tuple[float, ...]]:
+    speaker = normalize_speaker_id(str(line.get("speakerId") or "")).lower()
+    if line.get("focus") == "neutral":
+        levels = (1.0, 1.0)
+    elif line.get("type") == "narration" or speaker not in actors:
+        levels = prior or (1.0, 1.0)
+    else:
+        levels = tuple(1.0 if actor == speaker else PAIRED_LISTENER_BRIGHTNESS for actor in actors)
+    levels = tuple(1.0 if character.get("focus") == "neutral" else level
+                   for character, level in zip(characters, levels))
+    cues = [{"from": before, "to": after, "durationMs": min(FOCUS_HANDOFF_MS, duration_ms) if before != after else 0}
+            if before != 1 or after != 1 else None for before, after in zip(prior or levels, levels)]
+    return cues, levels
 
 
 def character_focus_style(*, line: dict[str, Any], character: dict[str, Any], auto_focus: bool) -> dict[str, float]:

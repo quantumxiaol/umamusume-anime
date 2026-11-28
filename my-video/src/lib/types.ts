@@ -52,6 +52,13 @@ const SpriteLayerSchema = z.object({
   y: z.number().int(),
   width: z.number().int().positive(),
   height: z.number().int().positive(),
+  speakerFocus: z
+    .object({
+      from: z.number().min(0).max(1),
+      to: z.number().min(0).max(1),
+      durationMs: z.number().int().nonnegative(),
+    })
+    .optional(),
   motion: SpriteMotionSchema.optional(),
   emotionMark: EmotionMarkSchema.optional(),
 });
@@ -65,6 +72,8 @@ const CameraCutSchema = z.object({
 
 const BackgroundElementSchema = TimelineElementSchema.extend({
   id: z.string().optional(),
+  sourceLineId: z.string().optional(),
+  cueOffsetMs: z.number().int().nonnegative().optional(),
   imageUrl: z.string(),
   spriteLayers: z.array(SpriteLayerSchema).optional(),
   cameraCuts: z
@@ -120,6 +129,7 @@ export type BackgroundTransitionType = z.infer<
 export type TimelineElement = z.infer<typeof TimelineElementSchema>;
 export type ElementAnimation = z.infer<typeof ElementAnimationSchema>;
 export type SpriteMotion = z.infer<typeof SpriteMotionSchema>;
+export type SpriteLayer = z.infer<typeof SpriteLayerSchema>;
 export type EmotionMarkCue = z.infer<typeof EmotionMarkSchema>;
 export type CameraCut = z.infer<typeof CameraCutSchema>;
 export type BackgroundElement = z.infer<typeof BackgroundElementSchema>;

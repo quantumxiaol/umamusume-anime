@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from bisect import bisect_left
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -50,13 +51,47 @@ def seconds(value: str) -> float:
     return sum(n * 60 ** i for i, n in enumerate(reversed(numbers)))
 
 
+def line_intervals(timeline: dict) -> dict[str, tuple[int, int, int]]:
+    """Index playable intervals and their trailing gaps without treating a picture cut as a new voice."""
+    intervals = {}
+    boundaries = set()
+    picture = {}
+    for shot in timeline.get("elements", []):
+        start, end = shot["startMs"], shot["endMs"]
+        line_id = shot.get("sourceLineId") or shot.get("id")
+        if line_id:
+            first, last = picture.get(line_id, (start, end))
+            picture[line_id] = min(first, start), max(last, end)
+        else:
+            boundaries.add(start)
+    if timeline.get("elements"):
+        boundaries.add(timeline["elements"][-1]["endMs"])
+    for track, field in (("audio", "audioUrl"), ("text", "id")):
+        for cue in timeline.get(track, []):
+            start, end = cue["startMs"], cue["endMs"]
+            boundaries.add(start)
+            if line_id := cue.get(field):
+                first, last = intervals.get(line_id, (start, end))
+                intervals[line_id] = min(first, start), max(last, end)
+    for line_id, interval in picture.items():
+        boundaries.add(interval[0])
+        intervals.setdefault(line_id, interval)
+    ordered = sorted(boundaries)
+    result = {}
+    for line_id, (start, end) in intervals.items():
+        following = bisect_left(ordered, end)
+        result[line_id] = start, end, ordered[following] if following < len(ordered) else end
+    return result
+
+
 def locate(script_path: Path, args: argparse.Namespace) -> dict:
     from scripts.tts_manifest import receipt_path
     script = read(script_path)
     all_lines = lines(script)
     timeline_path = Path(args.timeline) if getattr(args, "timeline", None) else project_path(script, args.project) / "timeline.json"
     timeline = read(timeline_path) if timeline_path.exists() else {}
-    timing = {x["id"]: x for x in timeline.get("text", []) if x.get("id")}
+    timing = line_intervals(timeline)
+    subtitles = {item["id"]: item for item in timeline.get("text", []) if item.get("id")}
     at = seconds(args.at) * 1000 - args.intro_ms if args.at is not None else None
     requested = set(args.line_id or [])
     unknown = requested - {x["id"] for x in all_lines}
@@ -68,29 +103,27 @@ def locate(script_path: Path, args: argparse.Namespace) -> dict:
     qc = {x["id"]: x for x in read(qc_path).get("lines", [])} if qc_path.exists() else {}
     result = []
     for index, line in enumerate(all_lines):
-        t = timing.get(line["id"])
+        interval = timing.get(line["id"])
+        subtitle = subtitles.get(line["id"])
         if requested and line["id"] not in requested:
             continue
         if args.speaker_id and line.get("speakerId") not in args.speaker_id:
             continue
         if args.text and args.text.casefold() not in "\n".join(str(line.get(k, "")) for k in ("spokenText", "subtitleJa", "subtitleZh")).casefold():
             continue
-        # Include the following silent gap in the preceding line's lookup interval.
-        next_t = timing.get(all_lines[index + 1]["id"]) if index + 1 < len(all_lines) else None
-        end = next_t["startMs"] if next_t else (timeline.get("elements") or [{}])[-1].get("endMs")
-        if at is not None and (not t or not t["startMs"] <= at < (end or t["endMs"])):
+        if at is not None and (not interval or not interval[0] <= at < interval[2]):
             continue
         audio = Path(line["audio"]).resolve() if line.get("audio") else None
         entry = qc.get(line["id"])
         qc_fresh = bool(entry and audio and audio.is_file() and entry.get("sha256") == sha256(audio))
         receipt = read(receipt_path(audio)) if audio and receipt_path(audio).exists() else None
         result.append({"index": index + 1, **line, "audioResolved": str(audio) if audio else None,
-                       "videoStartMs": t["startMs"] + args.intro_ms if t else None,
-                       "videoEndMs": t["endMs"] + args.intro_ms if t else None,
-                       "inGap": bool(t and at is not None and at >= t["endMs"]),
+                       "videoStartMs": interval[0] + args.intro_ms if interval else None,
+                       "videoEndMs": interval[1] + args.intro_ms if interval else None,
+                       "inGap": bool(interval and at is not None and at >= interval[1]),
                        "qc": entry, "qcMatchesAudio": qc_fresh, "ttsReceipt": receipt,
                        "receiptMatchesAudio": bool(receipt and audio.is_file() and receipt.get("outputSha256") == sha256(audio)),
-                       "scriptSubtitlesMatchTimeline": bool(t and all(line.get(k, "") == t.get(k, "") for k in ("subtitleJa", "subtitleZh")))})
+                       "scriptSubtitlesMatchTimeline": bool(subtitle and all(line.get(k, "") == subtitle.get(k, "") for k in ("subtitleJa", "subtitleZh")))})
     return {"script": str(script_path), "timeline": str(timeline_path), "introMs": args.intro_ms,
             "note": "Timestamps refer to this timeline; a different/older MP4 needs its matching timeline.",
             "lines": result}
@@ -245,42 +278,72 @@ def subtitle_check(script: Path, output: Path, project: str | None = None) -> No
     run(["pnpm", "exec", "tsx", "cli/subtitle-preflight.tsx", str(timeline), str(output.resolve())], cwd=ROOT / "my-video")
 
 
-def preview(script: Path, output: Path, ids: list[str] | None, project: str | None = None) -> dict:
-    content = project_path(read(script), project)
-    timeline = read(content / "timeline.json")
-    items = timeline["text"]
-    final_frame = 60 + math.floor(timeline["elements"][-1]["endMs"] * 60 / 1000) - 1
-    cue_shots = {shot["id"]: shot for shot in timeline["elements"]
-                 if shot.get("id") and (shot.get("spriteLayers") or shot.get("cameraCuts"))}
-    known = {x["id"] for x in items} | cue_shots.keys()
-    if ids and set(ids) - known:
-        raise ValueError(f"Unknown preview IDs: {set(ids) - known}")
+def automatic_cue_ids(timeline: dict) -> list[str]:
+    selected = []
+    focus_layouts = set()
+    for shot in timeline.get("elements", []):
+        line_id = shot.get("sourceLineId") or shot.get("id")
+        if not line_id:
+            continue
+        layers = shot.get("spriteLayers", [])
+        if shot.get("sourceLineId") or shot.get("cameraCuts") or any(
+            layer.get("motion") or layer.get("emotionMark") for layer in layers
+        ):
+            selected.append(line_id)
+        elif any(layer.get("speakerFocus", {}).get("durationMs") for layer in layers):
+            layout = (shot["imageUrl"], tuple((layer["imageUrl"], layer["x"], layer["y"]) for layer in layers))
+            if layout not in focus_layouts:
+                focus_layouts.add(layout)
+                selected.append(line_id)
+    return list(dict.fromkeys(selected))
+
+
+def default_preview_ids(timeline: dict) -> list[str]:
+    ids = [item["id"] for item in timeline.get("text", []) if item.get("id")]
     if not ids:
-        ids = [items[0]["id"], items[len(items) // 2]["id"], items[-1]["id"]] if items else []
-        ids.extend(cue_shots)
-    output.mkdir(parents=True, exist_ok=True)
+        intervals = line_intervals(timeline)
+        ids = sorted(intervals, key=lambda key: intervals[key][0])
+    selected = [ids[0], ids[len(ids) // 2], ids[-1]] if ids else []
+    return list(dict.fromkeys([*selected, *automatic_cue_ids(timeline)]))
+
+
+def preview_plan(timeline: dict, output: Path, ids: list[str] | None) -> list[dict]:
+    final_frame = 60 + math.floor(timeline["elements"][-1]["endMs"] * 60 / 1000) - 1
+    intervals = line_intervals(timeline)
+    if ids and set(ids) - intervals.keys():
+        raise ValueError(f"Unknown preview IDs: {set(ids) - intervals.keys()}")
+    if not ids:
+        ids = default_preview_ids(timeline)
     plan = []
-    for item in items:
-        if item["id"] not in ids:
-            continue
-        if not re.fullmatch(r"[\w-]+", item["id"]):
-            raise ValueError("Preview IDs must be safe filenames")
-        # Same 60fps metadata/1s intro as the final render, near the steady middle.
-        frame = math.floor(60 + (item["startMs"] + item["endMs"]) * 0.03)
-        frame = min(frame, math.ceil(60 + item["endMs"] * 0.06) - 1, final_frame)
-        plan.append({"id": item["id"], "frame": frame, "output": str((output / f"{item['id']}.png").resolve())})
-    for line_id, shot in cue_shots.items():
-        if line_id not in ids:
-            continue
+    for line_id in dict.fromkeys(ids):
         if not re.fullmatch(r"[\w-]+", line_id):
             raise ValueError("Preview IDs must be safe filenames")
-        for field, label in (("motion", "motion"), ("emotionMark", "mark")):
-            for frame in motion_preview_frames(shot, final_frame, field):
-                path = output / f"{line_id}.{label}-{frame}.png"
-                plan.append({"id": line_id, "frame": frame, "output": str(path.resolve())})
-        for frame in camera_preview_frames(shot, final_frame):
-            path = output / f"{line_id}.cut-{frame}.png"
-            plan.append({"id": line_id, "frame": frame, "output": str(path.resolve())})
+        start, end, _ = intervals[line_id]
+        frame = min(math.floor(60 + (start + end) * 0.03), math.ceil(60 + end * 0.06) - 1, final_frame)
+        plan.append({"id": line_id, "frame": frame, "output": str((output / f"{line_id}.png").resolve())})
+    selected = set(ids)
+    samples = set()
+    for shot in timeline["elements"]:
+        line_id = shot.get("sourceLineId") or shot.get("id")
+        if line_id not in selected:
+            continue
+        for field, label in (("motion", "motion"), ("emotionMark", "mark"), ("speakerFocus", "focus")):
+            samples.update((line_id, label, frame) for frame in motion_preview_frames(shot, final_frame, field))
+        samples.update((line_id, "cut", frame) for frame in camera_preview_frames(shot, final_frame))
+        if shot.get("sourceLineId"):
+            for boundary in (shot["startMs"], shot["endMs"]):
+                first = 60 + (boundary * 60 + 999) // 1000
+                samples.update((line_id, "cut", frame) for frame in (first - 1, first) if frame <= final_frame)
+    for line_id, label, frame in sorted(samples):
+        path = output / f"{line_id}.{label}-{frame}.png"
+        plan.append({"id": line_id, "frame": frame, "output": str(path.resolve())})
+    return plan
+
+
+def preview(script: Path, output: Path, ids: list[str] | None, project: str | None = None) -> dict:
+    content = project_path(read(script), project)
+    plan = preview_plan(read(content / "timeline.json"), output, ids)
+    output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="uma-preview-") as tmp:
         scratch = Path(tmp)
         public = scratch / "public/content"
@@ -303,7 +366,10 @@ def preview(script: Path, output: Path, ids: list[str] | None, project: str | No
 def camera_preview_frames(shot: dict, final_frame: int) -> list[int]:
     frames = set()
     for cut in shot.get("cameraCuts", []):
-        cut_frame = 60 + ((shot["startMs"] + cut["atMs"]) * 60 + 999) // 1000
+        at = shot["startMs"] + cut["atMs"] - shot.get("cueOffsetMs", 0)
+        if not shot["startMs"] <= at < shot.get("endMs", math.inf):
+            continue
+        cut_frame = 60 + (at * 60 + 999) // 1000
         if cut_frame <= final_frame:
             frames.update((cut_frame - 1, cut_frame))
     return sorted(frames)
@@ -320,9 +386,12 @@ def motion_preview_frames(shot: dict, final_frame: int, field: str = "motion") -
         cue = layer.get(field)
         if not cue:
             continue
-        start = shot["startMs"] + cue["startMs"]
-        duration = cue["endMs"] - cue["startMs"]
-        peaks = {"sway": (0.3, 0.7), "spin": (0.25, 0.5, 0.75)}.get(cue["type"], (0.5,))
+        cue_start = cue.get("startMs", 0)
+        duration = cue["durationMs"] if field == "speakerFocus" else cue["endMs"] - cue_start
+        start = shot["startMs"] + cue_start - shot.get("cueOffsetMs", 0)
+        if not duration or start + duration <= shot["startMs"] or start >= shot["endMs"]:
+            continue
+        peaks = {"sway": (0.3, 0.7), "spin": (0.25, 0.5, 0.75)}.get(cue.get("type"), (0.5,))
         samples = [math.ceil(60 + start * 0.06) - 1, math.ceil(60 + (start + duration) * 0.06)]
         samples.extend(round(60 + (start + duration * phase) * 0.06) for phase in peaks)
         frames.update(max(first, min(last, frame)) for frame in samples)
@@ -367,7 +436,10 @@ def visual_key(config: dict) -> str:
         plan = ROOT / config["cgPlan"]
         paths.append(plan)
         paths += [ROOT / shot["image"] for shot in read(plan)["shots"]]
-    return digest({str(x): sha256(x) for x in paths})
+    values = {str(path): sha256(path) for path in paths}
+    if "dialogueFocus" in config:
+        values["dialogueFocus"] = config["dialogueFocus"]
+    return digest(values)
 
 
 def cg_preview_ids(config: dict) -> list[str]:
@@ -445,29 +517,31 @@ def workflow(args: argparse.Namespace) -> None:
                      "--width", "3840", "--height", "2160", "--line-gap-ms", "100", "--characters-root", characters]
     if config.get("cgPlan"):
         director_args += ["--cg-plan", ROOT / config["cgPlan"]]
+    if "dialogueFocus" in config:
+        director_args += ["--dialogue-focus", config["dialogueFocus"]]
     run(python_tool("director.py", *director_args))
     key = visual_key(config)
     if state.get("visualKey") != key or not visual_reports_match(folder, state):
+        from scripts.director import flatten_lines
         subtitle_check(script, folder / "subtitles.json", project)
         timeline = read(project_path(read(script), project) / "timeline.json")
-        items = timeline["text"]
-        ids = [items[0]["id"], items[len(items)//2]["id"], items[-1]["id"]] if items else []
-        ids += [shot["id"] for shot in timeline.get("elements", [])
-                if shot.get("id") and (shot.get("spriteLayers") or shot.get("cameraCuts"))]
+        ids = default_preview_ids(timeline)
+        known = line_intervals(timeline)
         previous_layout = None
-        for line in lines(read(script)):
-            layout = digest({k: line.get(k) for k in ("background", "characters")})
-            if layout != previous_layout and line["id"] in {item["id"] for item in items}:
+        for line in flatten_lines(read(script)):
+            layout = digest({k: line.get(k) for k in ("sceneId", "background", "characters")})
+            if layout != previous_layout and line["id"] in known:
                 ids.append(line["id"])
             previous_layout = layout
         ids += read(folder / "subtitles.json").get("flagged", [])
         ids += cg_preview_ids(config)
-        preview(script, folder / "stills", ids, project)
+        report = preview(script, folder / "stills", ids, project)
         if visual_key(config) != key:
             raise ValueError("Visual inputs changed during preview; rerun")
         state["visualKey"] = key
-        state["visualReports"] = {str(path): sha256(path) for path in
-            [folder / "subtitles.json", folder / "stills/preview.json", *sorted((folder / "stills").glob("*.png"))]}
+        reviewed = [folder / "subtitles.json", folder / "stills/preview.json",
+                    *(Path(still["output"]) for still in report["stills"])]
+        state["visualReports"] = {str(path): sha256(path) for path in reviewed}
         state.pop("visualApproved", None)
         write(state_path, state)
     if args.until != "render" or state.get("visualApproved") != key:
@@ -522,6 +596,8 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--output", required=True)
     init.add_argument("--project", help="Separate output project (e.g. a CG version) without editing the script")
     init.add_argument("--cg-plan", help="Optional event CG plan, separate from the script JSON")
+    init.add_argument("--dialogue-focus", choices=("soft", "classic"), default="soft",
+                      help="Speaker treatment for paired dialogue in new productions (default: soft)")
     init.add_argument("--tts-engine", default=get_tts_settings().provider,
                       required=get_tts_settings().provider is None, choices=("fishspeech", "qwen3tts"))
     init.add_argument("--tts-url", help="Default: matching TTS_API_BASE_URL")
@@ -590,7 +666,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("Config already exists")
             script = Path(args.script).resolve()
             lines(read(script))
-            config = {"script": str(script), "tts": {"engine": args.tts_engine, "url": args.tts_url,
+            config = {"script": str(script), "dialogueFocus": args.dialogue_focus,
+                "tts": {"engine": args.tts_engine, "url": args.tts_url,
                 "location": location,
                 "modelId": args.model_id, "args": ["--timeout", "900", "--batch-size", "4", "--temperature", "0.7",
                                                   "--top-p", "0.8", "--max-new-tokens", "512"]}}

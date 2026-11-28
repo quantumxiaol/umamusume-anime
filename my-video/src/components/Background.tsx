@@ -7,7 +7,11 @@ import {
 } from "remotion";
 import { IMAGE_HEIGHT, IMAGE_WIDTH } from "../lib/constants";
 import { cameraCutIndex, cameraOffset } from "../lib/camera-cut";
-import { spriteTransform } from "../lib/sprite-motion";
+import {
+  lineCueTime,
+  spriteBrightness,
+  spriteTransform,
+} from "../lib/sprite-motion";
 import { BackgroundElement } from "../lib/types";
 import { calculateBlur, getImagePath } from "../lib/utils";
 import { EmotionMark } from "./EmotionMark";
@@ -21,6 +25,7 @@ export const Background: React.FC<{
   const frame = useCurrentFrame();
   const { width, height, fps } = useVideoConfig();
   const localMs = (frame / fps) * 1000;
+  const lineMs = lineCueTime(item, localMs);
 
   const imageRatio = IMAGE_WIDTH / IMAGE_HEIGHT;
   const compositionRatio = width / height;
@@ -31,12 +36,12 @@ export const Background: React.FC<{
 
   const currentScaleAnim = item.animations?.find(
     (anim) =>
-      anim.type === "scale" && anim.startMs <= localMs && anim.endMs >= localMs,
+      anim.type === "scale" && anim.startMs <= lineMs && anim.endMs >= lineMs,
   );
 
   if (currentScaleAnim) {
     const progress =
-      (localMs - currentScaleAnim.startMs) /
+      (lineMs - currentScaleAnim.startMs) /
       (currentScaleAnim.endMs - currentScaleAnim.startMs);
     animScale =
       EXTRA_SCALE +
@@ -52,7 +57,7 @@ export const Background: React.FC<{
   const maxBlur = 25;
 
   const currentBlur = maxBlur * blur;
-  const cut = item.cameraCuts?.[cameraCutIndex(item.cameraCuts, localMs)];
+  const cut = item.cameraCuts?.[cameraCutIndex(item.cameraCuts, lineMs)];
   const zoom = cut?.zoom ?? 1;
   const stageStyle: React.CSSProperties = {
     width: baseWidth * imgScale,
@@ -98,18 +103,25 @@ export const Background: React.FC<{
             height: layer.height * scaleY,
             transformOrigin: "50% 100%",
             transform: layer.motion
-              ? spriteTransform(layer.motion, localMs)
+              ? spriteTransform(layer.motion, lineMs)
               : undefined,
           }}
         >
           <Img
             src={staticFile(getImagePath(project, layer.imageUrl))}
-            style={{ width: "100%", height: "100%", display: "block" }}
+            style={{
+              width: "100%",
+              height: "100%",
+              display: "block",
+              filter: layer.speakerFocus
+                ? `brightness(${spriteBrightness(layer.speakerFocus, lineMs)})`
+                : undefined,
+            }}
           />
           {layer.emotionMark && (
             <EmotionMark
               cue={layer.emotionMark}
-              localMs={localMs}
+              localMs={lineMs}
               actorHeight={layer.height * scaleY}
             />
           )}

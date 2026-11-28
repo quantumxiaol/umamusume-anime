@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { cameraCutIndex, cameraOffset } from "../src/lib/camera-cut";
 import { markPhase } from "../src/lib/emotion-mark";
 import { staticFramePlan } from "../src/lib/static-frame-plan";
-import { spriteTransform } from "../src/lib/sprite-motion";
+import {
+  lineCueTime,
+  spriteBrightness,
+  spriteTransform,
+} from "../src/lib/sprite-motion";
 import type { EmotionMarkCue, SpriteMotion, Timeline } from "../src/lib/types";
 import type { z } from "zod";
 import type { TimelineSchema } from "../src/lib/types";
@@ -100,6 +104,39 @@ assert.equal(markPhase(mark, 2440)?.phase, "exit");
 assert.equal(markPhase(mark, 2483), null);
 assert.equal(markPhase(short, 706)?.phase, "hold");
 const actor = { imageUrl: "actor", x: 0, y: 0, width: 64, height: 128 };
+const handoff = { from: 0.76, to: 1, durationMs: 160 };
+assert.equal(spriteBrightness(handoff, 0), 0.76);
+assert.equal(spriteBrightness(handoff, 80), 0.88);
+assert.equal(spriteBrightness(handoff, 160), 1);
+const handoffStage = {
+  ...gestures.elements[0],
+  spriteLayers: [{ ...actor, speakerFocus: handoff }],
+};
+const split: Timeline = {
+  ...gestures,
+  elements: [
+    { ...handoffStage, endMs: 80 },
+    { startMs: 80, endMs: 117, imageUrl: "cup" },
+    { ...handoffStage, startMs: 117, endMs: 1000, cueOffsetMs: 100 },
+  ],
+};
+for (const fps of [30, 60]) {
+  const first = Math.ceil(fps + fps * 0.117);
+  const splitPlan = staticFramePlan(split, fps, fps, first, fps * 2 - 1);
+  const level = (frame: number) =>
+    spriteBrightness(
+      handoff,
+      lineCueTime(split.elements[2], ((frame - fps) * 1000) / fps - 117),
+    );
+  assert.ok(level(first) > 0.88);
+  for (const [offset, index] of splitPlan.indices.entries()) {
+    assert.equal(
+      level(first + offset),
+      level(splitPlan.representatives[index]),
+    );
+  }
+  assert.ok(splitPlan.representatives.length <= 6);
+}
 const marked: Timeline = {
   ...gestures,
   elements: [

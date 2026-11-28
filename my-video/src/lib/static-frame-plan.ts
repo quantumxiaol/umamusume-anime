@@ -2,7 +2,7 @@ import type { z } from "zod";
 import type { TimelineSchema } from "./types";
 import { cameraCutIndex } from "./camera-cut";
 import { markPhase } from "./emotion-mark";
-import { motionProgress } from "./sprite-motion";
+import { lineCueTime, motionProgress, spriteBrightness } from "./sprite-motion";
 import { storySubtitleTheme } from "./subtitle-theme";
 
 // Conservative frame equivalence for AIVideo: only the steady state of known
@@ -24,17 +24,24 @@ export function staticFramePlan(
       const from = (item.startMs * fps) / 1000 + intro;
       if (frame < from || frame >= (item.endMs * fps) / 1000 + intro) continue;
       layers.push(`image:${i}`);
-      const localMs = ((frame - from) / fps) * 1000;
+      const localMs = lineCueTime(item, ((frame - from) / fps) * 1000);
       if (item.cameraCuts?.length) {
         layers.push(`cut:${cameraCutIndex(item.cameraCuts, localMs)}`);
       }
-      item.spriteLayers?.forEach(({ motion, emotionMark }, actor) => {
-        if (motion && motionProgress(motion, localMs) !== null) dynamic = true;
-        if (!emotionMark) return;
-        const phase = markPhase(emotionMark, localMs)?.phase;
-        if (phase === "hold") layers.push(`mark:${i}:${actor}`);
-        else if (phase) dynamic = true;
-      });
+      item.spriteLayers?.forEach(
+        ({ motion, emotionMark, speakerFocus }, actor) => {
+          if (speakerFocus)
+            layers.push(
+              `focus:${actor}:${spriteBrightness(speakerFocus, localMs)}`,
+            );
+          if (motion && motionProgress(motion, localMs) !== null)
+            dynamic = true;
+          if (!emotionMark) return;
+          const phase = markPhase(emotionMark, localMs)?.phase;
+          if (phase === "hold") layers.push(`mark:${i}:${actor}`);
+          else if (phase) dynamic = true;
+        },
+      );
       if (
         item.animations?.length ||
         (item.enterTransition && item.enterTransition !== "none") ||

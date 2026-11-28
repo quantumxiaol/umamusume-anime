@@ -1,4 +1,17 @@
-import type { SpriteMotion } from "./types";
+import type { BackgroundElement, SpriteLayer, SpriteMotion } from "./types";
+
+export function lineCueTime(shot: BackgroundElement, localMs: number) {
+  return (shot.cueOffsetMs ?? 0) + localMs;
+}
+
+export function spriteBrightness(
+  cue: SpriteLayer["speakerFocus"],
+  lineMs: number,
+) {
+  if (!cue || !cue.durationMs || lineMs >= cue.durationMs) return cue?.to ?? 1;
+  const progress = Math.max(0, lineMs / cue.durationMs);
+  return cue.from + (cue.to - cue.from) * progress ** 2 * (3 - 2 * progress);
+}
 
 // Use the same open interval for drawing and static-frame reuse. The exact
 // endpoints are the resting pose, including when a chunk starts mid-gesture.
