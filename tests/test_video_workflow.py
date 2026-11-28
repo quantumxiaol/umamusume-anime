@@ -87,6 +87,17 @@ def test_timed_insert_preview_straddles_cuts_and_uses_original_cue_clock(tmp_pat
     assert all(still["frame"] < 120 for still in plan)
 
 
+def test_vn_preview_includes_title_and_a_same_speaker_gap(tmp_path):
+    cues = [{"id": name, "startMs": index * 1000, "endMs": index * 1000 + 900}
+            for index, name in enumerate("abcde")]
+    cues[1]["continuePanel"] = True
+    timeline = {"presentation": "vn", "text": cues, "elements": [dict(cue, imageUrl="room") for cue in cues]}
+    plan = workflow.preview_plan(timeline, tmp_path, None)
+    names = {Path(still["output"]).name for still in plan}
+    assert {"a.title-30.png", "b.panel-113.png", "b.panel-117.png", "b.panel-120.png"} <= names
+    assert not any("title-" in still["output"] for still in workflow.preview_plan(timeline, tmp_path, ["b"]))
+
+
 def test_cut_return_at_voice_end_keeps_gap_associated_with_its_line():
     timeline = {"elements": [{"sourceLineId": "a", "startMs": 0, "endMs": 500},
                              {"sourceLineId": "a", "startMs": 500, "endMs": 900},
@@ -259,6 +270,7 @@ def test_pipeline_review_gates_and_final_wrapper_only(pipeline, monkeypatch, loc
     workflow.workflow(pipeline_args(config, "approve", stage="audio"))
     workflow.workflow(pipeline_args(config))
     assert any("director.py" in " ".join(c) and "100" in c for c in commands)
+    assert not any("--presentation" in c for c in commands)
     assert not any("render_4k60.sh" in " ".join(c) for c in commands)
     workflow.workflow(pipeline_args(config, "approve", stage="visual"))
     workflow.workflow(pipeline_args(config))
@@ -267,6 +279,18 @@ def test_pipeline_review_gates_and_final_wrapper_only(pipeline, monkeypatch, loc
     assert final[-2:] == ["--tts-url", "http://127.0.0.1:8002"]
     assert final[final.index("--tts-location") + 1] == (location or "auto")
     assert sum("audio_qc.py" in " ".join(c) for c in commands) == 1
+
+
+def test_presentation_uses_existing_audio_review(project):
+    characters = project.parent / "characters"
+    for speaker in ("A", "B"):
+        folder = characters / speaker
+        folder.mkdir(parents=True)
+        (folder / "reference.wav").write_bytes(b"reference")
+        (folder / "reference_jp.txt").write_text("おはよう")
+    config = {"script": str(project), "tts": {"engine": "fishspeech", "url": "http://127.0.0.1:8002",
+              "modelId": "s2", "args": ["--characters-root", str(characters)]}}
+    assert workflow.audio_key(config) == workflow.audio_key({**config, "presentation": "vn", "dialogueFocus": "soft"})
 
 
 def test_pipeline_changes_revoke_approval(pipeline):
@@ -284,6 +308,7 @@ def test_cg_config_forwarding_and_boundary_previews(pipeline):
     write(plan, {"shots": [{"startLineId": "a", "endLineId": "a", "image": "cg.png"}]})
     config["cgPlan"] = str(plan)
     config["dialogueFocus"] = "soft"
+    config["presentation"] = "vn"
     write(config_path, config)
     workflow.workflow(pipeline_args(config_path))
     workflow.workflow(pipeline_args(config_path, "approve", stage="audio"))
@@ -291,6 +316,7 @@ def test_cg_config_forwarding_and_boundary_previews(pipeline):
     command = next(c for c in commands if "director.py" in " ".join(c))
     assert command[command.index("--cg-plan") + 1] == str(plan)
     assert command[command.index("--dialogue-focus") + 1] == "soft"
+    assert command[command.index("--presentation") + 1] == "vn"
     assert workflow.cg_preview_ids(config) == ["a", "b"]
 
 
@@ -304,6 +330,7 @@ def test_cg_source_and_plan_are_part_of_visual_review_key(project):
     write(plan, {"shots": [{"image": str(image)}]})
     config = {"script": str(project), "cgPlan": str(plan)}
     first = workflow.visual_key(config)
+    assert first != workflow.visual_key({**config, "presentation": "vn"})
     image.write_bytes(b"second image")
     second = workflow.visual_key(config)
     assert first != second

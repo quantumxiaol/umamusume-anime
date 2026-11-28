@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { cameraCutIndex, cameraOffset } from "../src/lib/camera-cut";
 import { markPhase } from "../src/lib/emotion-mark";
+import {
+  buildCaptionRuns,
+  captionAtFrame,
+  titlePhase,
+} from "../src/lib/novel-presentation";
 import { staticFramePlan } from "../src/lib/static-frame-plan";
 import {
   lineCueTime,
@@ -224,6 +229,74 @@ for (const fps of [30, 60]) {
     staticFramePlan(framed, fps, fps, cutFrame + 3, last).representatives,
     [cutFrame + 3, fps * 2],
   );
+}
+const speaker = {
+  kind: "dialogue" as const,
+  speakerId: "sky",
+  speakerLabel: "星云天空",
+  subtitleJa: "はい。",
+};
+const vn: Timeline = {
+  shortTitle: "共犯者",
+  presentation: "vn",
+  elements: [{ startMs: 0, endMs: 2000, imageUrl: "stage" }],
+  text: [
+    { ...speaker, startMs: 17, endMs: 400 },
+    {
+      ...speaker,
+      startMs: 500,
+      endMs: 903,
+      speakerId: "uma_sky",
+      continuePanel: true,
+      subtitleZh: "稍等。",
+    },
+    {
+      ...speaker,
+      speakerId: "trainer",
+      speakerLabel: "训练员",
+      startMs: 1003,
+      endMs: 1250,
+    },
+    { ...speaker, startMs: 1501, endMs: 1800 },
+  ],
+  audio: [],
+};
+const runs = buildCaptionRuns(vn.text);
+assert.deepEqual(buildCaptionRuns([...vn.text].reverse()), runs);
+assert.deepEqual(
+  runs.map((run) => run.items.length),
+  [2, 1, 1],
+);
+for (const fps of [30, 60]) {
+  const at = (ms: number) =>
+    captionAtFrame(runs, Math.ceil((ms * fps) / 1000), fps);
+  assert.equal(at(0), null);
+  assert.deepEqual(at(17), { runIndex: 0, lineIndex: 0 });
+  assert.deepEqual(at(400), { runIndex: 0, lineIndex: -1 });
+  assert.deepEqual(at(500), { runIndex: 0, lineIndex: 1 });
+  assert.deepEqual(at(903), { runIndex: -1, lineIndex: -1 });
+  assert.deepEqual(at(1003), { runIndex: 1, lineIndex: 0 });
+  assert.equal(at(1250), null);
+  assert.equal(at(1800), null);
+  assert.deepEqual(titlePhase(Math.floor(fps / 2), fps, fps), {
+    ink: 1,
+    veil: 1,
+  });
+  assert.deepEqual(titlePhase(fps - 1, fps, fps), { ink: 0, veil: 0 });
+  const visible = (frame: number) =>
+    frame < fps
+      ? titlePhase(frame, fps, fps)
+      : captionAtFrame(runs, frame - fps, fps);
+  for (const start of [0, fps + Math.ceil(fps * 0.43)]) {
+    const chunk = staticFramePlan(vn, fps, fps, start, 3 * fps - 1);
+    for (const [offset, index] of chunk.indices.entries()) {
+      assert.deepEqual(
+        visible(start + offset),
+        visible(chunk.representatives[index]),
+      );
+    }
+    assert.ok(chunk.representatives.length < chunk.indices.length / 2);
+  }
 }
 console.log(
   "static frame plan: boundaries, fractional timing, holds, chunks, animation fallback passed",

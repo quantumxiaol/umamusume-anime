@@ -2,6 +2,11 @@ import type { z } from "zod";
 import type { TimelineSchema } from "./types";
 import { cameraCutIndex } from "./camera-cut";
 import { markPhase } from "./emotion-mark";
+import {
+  buildCaptionRuns,
+  captionAtFrame,
+  titlePhase,
+} from "./novel-presentation";
 import { lineCueTime, motionProgress, spriteBrightness } from "./sprite-motion";
 import { storySubtitleTheme } from "./subtitle-theme";
 
@@ -16,6 +21,8 @@ export function staticFramePlan(
 ) {
   const representatives: number[] = [];
   const indices: number[] = [];
+  const captionRuns =
+    timeline.presentation === "vn" ? buildCaptionRuns(timeline.text) : null;
   let previous = "";
   for (let frame = start; frame <= end; frame++) {
     const layers: string[] = [frame < intro ? "intro" : "body"];
@@ -49,17 +56,33 @@ export function staticFramePlan(
       )
         dynamic = true;
     }
-    for (const [i, item] of timeline.text.entries()) {
-      const from = (item.startMs * fps) / 1000 + intro;
-      const duration = ((item.endMs - item.startMs) * fps) / 1000;
-      if (frame < from || frame >= from + duration) continue;
-      layers.push(`text:${i}`);
-      const local = frame - from;
-      const last = Math.max(0, Math.ceil(duration) - 1);
-      const enter = Math.min(storySubtitleTheme.enterFrames - 1, last);
-      const exit = Math.max(enter, last - (storySubtitleTheme.exitFrames - 1));
-      const divider = Math.min(storySubtitleTheme.dividerEnterFrames - 1, last);
-      if (local < Math.max(enter, divider) || local > exit) dynamic = true;
+    if (captionRuns) {
+      if (frame < intro) {
+        const { ink, veil } = titlePhase(frame, intro, fps);
+        layers.push(`title:${ink}:${veil}`);
+      } else {
+        const state = captionAtFrame(captionRuns, frame - intro, fps);
+        if (state) layers.push(`caption:${state.runIndex}:${state.lineIndex}`);
+      }
+    } else {
+      for (const [i, item] of timeline.text.entries()) {
+        const from = (item.startMs * fps) / 1000 + intro;
+        const duration = ((item.endMs - item.startMs) * fps) / 1000;
+        if (frame < from || frame >= from + duration) continue;
+        layers.push(`text:${i}`);
+        const local = frame - from;
+        const last = Math.max(0, Math.ceil(duration) - 1);
+        const enter = Math.min(storySubtitleTheme.enterFrames - 1, last);
+        const exit = Math.max(
+          enter,
+          last - (storySubtitleTheme.exitFrames - 1),
+        );
+        const divider = Math.min(
+          storySubtitleTheme.dividerEnterFrames - 1,
+          last,
+        );
+        if (local < Math.max(enter, divider) || local > exit) dynamic = true;
+      }
     }
     const key = dynamic ? `dynamic:${frame}` : layers.join("|");
     if (key !== previous) representatives.push(frame);

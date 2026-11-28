@@ -74,6 +74,7 @@ def test_skill_audit_and_retry_match_initialized_generation_profile(tmp_path, mo
     init_args[init_args.index("--output") + 1] = str(config)
     assert main(init_args) == 0
     assert read(config)["dialogueFocus"] == "soft"
+    assert read(config)["presentation"] == "vn"
     assert read(config)["tts"]["url"] == url
     assert read(config)["tts"]["location"] == location
     production = tts_parser().parse_args(tts_options(read(config)))

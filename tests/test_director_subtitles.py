@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -80,6 +81,40 @@ def test_build_writes_structured_subtitle_with_character_config_label(tmp_path: 
         }
     ]
     assert "text" not in timeline["text"][0]
+    assert "presentation" not in timeline
+
+
+@pytest.mark.parametrize("gap,expected", [(0, ["b"]), (150, ["b"]), (151, [])])
+def test_vn_preserves_cues_and_only_continues_adjacent_dialogue(tmp_path, gap, expected):
+    background = tmp_path / "room.png"
+    Image.new("RGB", (16, 9)).save(background)
+    source, catalog = tmp_path / "story.json", tmp_path / "catalog.json"
+    write_json(catalog, {"room": {"source": str(background)}})
+    base = {"type": "dialogue", "speakerId": "Trainer", "subtitleJa": "続き。"}
+    def dialogue(line_id, **extra):
+        return {**base, "id": line_id, **extra}
+    scene = {"background": "room", "characters": []}
+    write_json(source, {"projectId": "Demo", "scenes": [
+        {**scene, "lines": [dialogue("a"), dialogue("b", speakerId="uma_Trainer", speakerLabel="训练员"),
+                            dialogue("alias", speakerLabel="先生"),
+                            dialogue("c"), dialogue("quiet", subtitleJa=""), dialogue("d"),
+                            dialogue("n", type="narration"), dialogue("e"),
+                            dialogue("f", speakerId="other", speakerLabel="训练员"), dialogue("g")]},
+        {**scene, "lines": [dialogue("newScene")]},
+    ]})
+    args = director.build_parser().parse_args([
+        "build", "--script", str(source), "--background-catalog", str(catalog),
+        "--content-root", str(tmp_path), "--line-gap-ms", str(gap), "--width", "16", "--height", "9",
+    ])
+    path = tmp_path / "Demo/timeline.json"
+    director.build_project(args)
+    classic = json.loads(path.read_text())
+    args.presentation = "vn"
+    director.build_project(args)
+    vn = json.loads(path.read_text())
+    assert vn.pop("presentation") == "vn"
+    assert [item["id"] for item in vn["text"] if item.pop("continuePanel", False)] == expected
+    assert vn == classic
 
 
 def test_explicit_and_default_speaker_labels_take_expected_priority(tmp_path: Path) -> None:

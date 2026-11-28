@@ -3,6 +3,8 @@ import { createRequire } from "node:module";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { SubtitleLayout } from "../src/components/Subtitle";
+import { NovelCaptionLayout } from "../src/components/NovelCaptions";
+import { buildCaptionRuns } from "../src/lib/novel-presentation";
 import { TimelineSchema } from "../src/lib/types";
 
 const localRequire = createRequire(__filename);
@@ -33,16 +35,35 @@ async function main() {
     });
     await page.setViewport({ width, height, deviceScaleFactor: 1 });
     const entries = [];
-    for (const item of timeline.text) {
-      const html = renderToStaticMarkup(
-        <SubtitleLayout
-          item={item}
-          width={width}
-          height={height}
-          frame={30}
-          durationInFrames={100}
-        />,
-      );
+    const layouts =
+      timeline.presentation === "vn"
+        ? buildCaptionRuns(timeline.text).flatMap((run) =>
+            run.items.map((item, lineIndex) => ({
+              item,
+              layout: (
+                <NovelCaptionLayout
+                  run={run}
+                  lineIndex={lineIndex}
+                  width={width}
+                  height={height}
+                />
+              ),
+            })),
+          )
+        : timeline.text.map((item) => ({
+            item,
+            layout: (
+              <SubtitleLayout
+                item={item}
+                width={width}
+                height={height}
+                frame={30}
+                durationInFrames={100}
+              />
+            ),
+          }));
+    for (const { item, layout } of layouts) {
+      const html = renderToStaticMarkup(layout);
       const measured = await page.evaluate(async (markup: string) => {
         document.body.innerHTML = markup;
         document.body.style.cssText = "margin:0;padding:0;";
@@ -132,6 +153,7 @@ async function main() {
       JSON.stringify(
         {
           schemaVersion: 1,
+          presentation: timeline.presentation ?? "classic",
           timelineSha256: createHash("sha256").update(bytes).digest("hex"),
           width,
           height,

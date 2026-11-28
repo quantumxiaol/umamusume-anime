@@ -28,6 +28,7 @@ PAIRED_LISTENER_BRIGHTNESS = 0.76
 FOCUS_HANDOFF_MS = 160
 MAX_SUBTITLE_LINES = 2
 MAX_SUBTITLE_DISPLAY_WIDTH = 108
+MAX_PANEL_GAP_MS = 150
 DIRECTOR_MANIFEST_FILENAME = ".director-manifest.json"
 DIRECTOR_MANIFEST_VERSION = 1
 VISUAL_PIPELINE_VERSION = 1
@@ -211,6 +212,8 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--cg-plan", help="Optional scene-bound event CG sidecar; script and audio stay unchanged.")
     build.add_argument("--dialogue-focus", choices=("classic", "soft"), default="classic",
                        help="Keep classic baked focus or gently hand off brightness in a fixed two-shot.")
+    build.add_argument("--presentation", choices=("classic", "vn"), default="classic",
+                       help="Choose the title card and bilingual subtitle layout.")
     build.add_argument("--content-root", default=str(DEFAULT_CONTENT_ROOT), help="Remotion content root.")
     build.add_argument("--background-catalog", default=str(DEFAULT_BACKGROUND_CATALOG), help="Background catalog JSON.")
     build.add_argument("--characters-root", default=str(DEFAULT_CHARACTERS_ROOT), help="Character assets root.")
@@ -495,6 +498,8 @@ def build_project(args: argparse.Namespace) -> None:
         manifest_lines[line_id] = manifest_line
         current_ms = next_start_ms
 
+    if getattr(args, "presentation", "classic") == "vn":
+        apply_vn_presentation(timeline, lines)
     write_json(project_root / "timeline.json", timeline)
     write_json(project_root / "descriptor.json", descriptor)
     manifest = {
@@ -584,7 +589,7 @@ def flatten_lines(script: dict[str, Any]) -> list[dict[str, Any]]:
         return [dict(line) for line in script["lines"] if isinstance(line, dict)]
 
     lines: list[dict[str, Any]] = []
-    for scene in script.get("scenes", []):
+    for scene_index, scene in enumerate(script.get("scenes", [])):
         if not isinstance(scene, dict):
             continue
         scene_defaults = {
@@ -596,6 +601,7 @@ def flatten_lines(script: dict[str, Any]) -> list[dict[str, Any]]:
             if isinstance(line, dict):
                 merged = {key: value for key, value in scene_defaults.items() if value is not None}
                 merged.update(line)
+                merged["_sceneIndex"] = scene_index
                 lines.append(merged)
     return lines
 
@@ -1073,6 +1079,26 @@ def audio_duration_ms(path: Path) -> int:
 def estimated_duration_ms(line: dict[str, Any]) -> int:
     text = str(line.get("spokenText") or line.get("subtitle") or line.get("subtitleZh") or "")
     return max(DEFAULT_LINE_DURATION_MS, len(text) * 180)
+
+
+def apply_vn_presentation(timeline: dict[str, Any], lines: list[dict[str, Any]]) -> None:
+    timeline["presentation"] = "vn"
+    subtitles = {item["id"]: item for item in timeline["text"]}
+    previous_panel = None
+    previous_end = 0
+    for index, line in enumerate(lines, start=1):
+        item = subtitles.get(str(line.get("id") or f"l{index:03d}"))
+        if item is not None:
+            item.pop("continuePanel", None)
+        if (item is None or item["kind"] != "dialogue"
+                or not item.get("speakerId") or not item.get("speakerLabel")):
+            previous_panel = None
+            continue
+        panel = (line.get("_sceneIndex"), line.get("sceneId"), line.get("background"),
+                 normalize_speaker_id(item["speakerId"]).lower(), item["speakerLabel"])
+        if panel == previous_panel and 0 <= item["startMs"] - previous_end <= MAX_PANEL_GAP_MS:
+            item["continuePanel"] = True
+        previous_panel, previous_end = panel, item["endMs"]
 
 
 def build_subtitle_element(

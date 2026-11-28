@@ -304,6 +304,10 @@ def default_preview_ids(timeline: dict) -> list[str]:
         intervals = line_intervals(timeline)
         ids = sorted(intervals, key=lambda key: intervals[key][0])
     selected = [ids[0], ids[len(ids) // 2], ids[-1]] if ids else []
+    if timeline.get("presentation") == "vn":
+        continuation = next((item["id"] for item in timeline["text"] if item.get("id") and item.get("continuePanel")), None)
+        if continuation:
+            selected.append(continuation)
     return list(dict.fromkeys([*selected, *automatic_cue_ids(timeline)]))
 
 
@@ -323,6 +327,17 @@ def preview_plan(timeline: dict, output: Path, ids: list[str] | None) -> list[di
         plan.append({"id": line_id, "frame": frame, "output": str((output / f"{line_id}.png").resolve())})
     selected = set(ids)
     samples = set()
+    if timeline.get("presentation") == "vn":
+        first = timeline["elements"][0]
+        opening = first.get("sourceLineId") or first.get("id")
+        if opening in selected:
+            samples.add((opening, "title", 30))
+        for outgoing, incoming in zip(timeline["text"], timeline["text"][1:]):
+            if incoming.get("continuePanel") and incoming.get("id") in selected:
+                gap = 60 + (outgoing["endMs"] * 60 + 999) // 1000
+                onset = 60 + (incoming["startMs"] * 60 + 999) // 1000
+                samples.update((incoming["id"], "panel", frame) for frame in
+                               (gap - 1, (gap + onset) // 2, onset) if frame <= final_frame)
     for shot in timeline["elements"]:
         line_id = shot.get("sourceLineId") or shot.get("id")
         if line_id not in selected:
@@ -439,6 +454,8 @@ def visual_key(config: dict) -> str:
     values = {str(path): sha256(path) for path in paths}
     if "dialogueFocus" in config:
         values["dialogueFocus"] = config["dialogueFocus"]
+    if "presentation" in config:
+        values["presentation"] = config["presentation"]
     return digest(values)
 
 
@@ -519,6 +536,8 @@ def workflow(args: argparse.Namespace) -> None:
         director_args += ["--cg-plan", ROOT / config["cgPlan"]]
     if "dialogueFocus" in config:
         director_args += ["--dialogue-focus", config["dialogueFocus"]]
+    if "presentation" in config:
+        director_args += ["--presentation", config["presentation"]]
     run(python_tool("director.py", *director_args))
     key = visual_key(config)
     if state.get("visualKey") != key or not visual_reports_match(folder, state):
@@ -598,6 +617,8 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--cg-plan", help="Optional event CG plan, separate from the script JSON")
     init.add_argument("--dialogue-focus", choices=("soft", "classic"), default="soft",
                       help="Speaker treatment for paired dialogue in new productions (default: soft)")
+    init.add_argument("--presentation", choices=("vn", "classic"), default="vn",
+                      help="Title and subtitle layout for new productions (default: vn)")
     init.add_argument("--tts-engine", default=get_tts_settings().provider,
                       required=get_tts_settings().provider is None, choices=("fishspeech", "qwen3tts"))
     init.add_argument("--tts-url", help="Default: matching TTS_API_BASE_URL")
@@ -666,7 +687,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("Config already exists")
             script = Path(args.script).resolve()
             lines(read(script))
-            config = {"script": str(script), "dialogueFocus": args.dialogue_focus,
+            config = {"script": str(script), "dialogueFocus": args.dialogue_focus, "presentation": args.presentation,
                 "tts": {"engine": args.tts_engine, "url": args.tts_url,
                 "location": location,
                 "modelId": args.model_id, "args": ["--timeout", "900", "--batch-size", "4", "--temperature", "0.7",

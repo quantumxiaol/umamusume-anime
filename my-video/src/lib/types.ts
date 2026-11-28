@@ -96,6 +96,7 @@ const TextElementSchema = TimelineElementSchema.extend({
   kind: SubtitleKindSchema.optional(),
   speakerId: z.string().optional(),
   speakerLabel: z.string().optional(),
+  continuePanel: z.boolean().optional(),
   subtitleJa: z.string().optional(),
   subtitleZh: z.string().optional(),
   text: z.string().optional(),
@@ -115,6 +116,7 @@ const AudioElementSchema = TimelineElementSchema.extend({
 
 const TimelineSchema = z.object({
   shortTitle: z.string(),
+  presentation: z.enum(["classic", "vn"]).optional(),
   width: z.number().optional(),
   height: z.number().optional(),
   elements: z.array(BackgroundElementSchema),

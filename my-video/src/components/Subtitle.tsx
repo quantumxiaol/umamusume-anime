@@ -5,7 +5,10 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import { normalizeSubtitleElement } from "../lib/subtitle-normalize";
+import {
+  normalizeSubtitleElement,
+  type NormalizedSubtitle,
+} from "../lib/subtitle-normalize";
 import { getSubtitleUiScale, storySubtitleTheme } from "../lib/subtitle-theme";
 import type { TextElement } from "../lib/types";
 import { OutlinedText } from "./OutlinedText";
@@ -14,6 +17,53 @@ const clamp = {
   extrapolateLeft: "clamp",
   extrapolateRight: "clamp",
 } as const;
+
+export const SubtitleText: React.FC<{
+  subtitle: NormalizedSubtitle;
+  uiScale: number;
+  active?: boolean;
+}> = ({ subtitle, uiScale, active = true }) => {
+  const textProps = {
+    fontSize: storySubtitleTheme.bodyFontSize * uiScale,
+    fontWeight: storySubtitleTheme.bodyWeight,
+    lineHeight: storySubtitleTheme.bodyLineHeight,
+    uiScale,
+  };
+  const textStyle = {
+    whiteSpace: "pre-wrap",
+    textAlign: "left",
+    wordBreak: "normal",
+    lineBreak: "strict",
+    overflowWrap: "break-word",
+  } as const;
+  return (
+    <>
+      {subtitle.subtitleJa && (
+        <OutlinedText
+          {...textProps}
+          role={active ? "ja" : undefined}
+          style={textStyle}
+        >
+          {subtitle.subtitleJa}
+        </OutlinedText>
+      )}
+      {subtitle.subtitleZh && (
+        <OutlinedText
+          {...textProps}
+          role={active ? "zh" : undefined}
+          style={{
+            ...textStyle,
+            marginTop: subtitle.subtitleJa
+              ? storySubtitleTheme.languageGap * uiScale
+              : 0,
+          }}
+        >
+          {subtitle.subtitleZh}
+        </OutlinedText>
+      )}
+    </>
+  );
+};
 
 const Subtitle: React.FC<{
   item: TextElement;
@@ -72,27 +122,15 @@ export const SubtitleLayout: React.FC<{
     dividerEnd === 0 ? 1 : interpolate(frame, [0, dividerEnd], [0, 1], clamp);
   const hasSpeaker =
     subtitle.kind !== "narration" && Boolean(subtitle.speakerLabel);
-  const hasJa = Boolean(subtitle.subtitleJa);
-  const hasZh = Boolean(subtitle.subtitleZh);
-
-  if (!hasJa && !hasZh) {
+  if (!subtitle.subtitleJa && !subtitle.subtitleZh) {
     return null;
   }
-
-  const bodyTextStyle = {
-    whiteSpace: "pre-wrap",
-    textAlign: "left",
-    wordBreak: "normal",
-    lineBreak: "strict",
-    overflowWrap: "break-word",
-  } as const;
 
   return (
     <AbsoluteFill style={{ pointerEvents: "none" }}>
       <AbsoluteFill
         style={{
-          background:
-            "linear-gradient(to bottom, rgba(0, 0, 0, 0) 58%, rgba(0, 0, 0, 0.04) 74%, rgba(0, 0, 0, 0.16) 100%)",
+          background: storySubtitleTheme.backdrop,
           opacity,
         }}
       />
@@ -144,35 +182,7 @@ export const SubtitleLayout: React.FC<{
             marginTop: storySubtitleTheme.dividerGap * uiScale,
           }}
         >
-          {hasJa ? (
-            <OutlinedText
-              role="ja"
-              fontSize={storySubtitleTheme.bodyFontSize * uiScale}
-              fontWeight={storySubtitleTheme.bodyWeight}
-              lineHeight={storySubtitleTheme.bodyLineHeight}
-              uiScale={uiScale}
-              style={bodyTextStyle}
-            >
-              {subtitle.subtitleJa}
-            </OutlinedText>
-          ) : null}
-
-          {hasZh ? (
-            <OutlinedText
-              role="zh"
-              color="#ffffff"
-              fontSize={storySubtitleTheme.bodyFontSize * uiScale}
-              fontWeight={storySubtitleTheme.bodyWeight}
-              lineHeight={storySubtitleTheme.bodyLineHeight}
-              uiScale={uiScale}
-              style={{
-                ...bodyTextStyle,
-                marginTop: hasJa ? storySubtitleTheme.languageGap * uiScale : 0,
-              }}
-            >
-              {subtitle.subtitleZh}
-            </OutlinedText>
-          ) : null}
+          <SubtitleText subtitle={subtitle} uiScale={uiScale} />
         </div>
       </div>
     </AbsoluteFill>

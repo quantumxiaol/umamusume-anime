@@ -12,6 +12,8 @@ import { DEFAULT_FPS, introDurationFrames } from "../lib/constants";
 import { TimelineSchema } from "../lib/types";
 import { calculateFrameTiming, getAudioPath } from "../lib/utils";
 import { Background } from "./Background";
+import { NovelCaptions } from "./NovelCaptions";
+import { NovelTitle } from "./NovelTitle";
 import Subtitle from "./Subtitle";
 
 export const aiVideoSchema = z.object({
@@ -51,32 +53,41 @@ const StoryVideo: React.FC<z.infer<typeof aiVideoSchema>> = ({
   return (
     <AbsoluteFill style={{ backgroundColor: "white" }}>
       <Sequence durationInFrames={introDuration}>
-        <AbsoluteFill
-          style={{
-            justifyContent: "center",
-            alignItems: "center",
-            textAlign: "center",
-            display: "flex",
-            zIndex: 10,
-          }}
-        >
-          <div
+        {timeline.presentation === "vn" ? (
+          <NovelTitle
+            title={timeline.shortTitle}
+            firstShot={timeline.elements[0]}
+            project={contentProject}
+            duration={introDuration}
+          />
+        ) : (
+          <AbsoluteFill
             style={{
-              fontSize: 120,
-              lineHeight: "122px",
-              width: "87%",
-              color: "black",
-              fontFamily: titleFontFamily,
-              textTransform: "uppercase",
-              backgroundColor: "yellow",
-              paddingTop: 20,
-              paddingBottom: 20,
-              border: "10px solid black",
+              justifyContent: "center",
+              alignItems: "center",
+              textAlign: "center",
+              display: "flex",
+              zIndex: 10,
             }}
           >
-            {timeline.shortTitle}
-          </div>
-        </AbsoluteFill>
+            <div
+              style={{
+                fontSize: 120,
+                lineHeight: "122px",
+                width: "87%",
+                color: "black",
+                fontFamily: titleFontFamily,
+                textTransform: "uppercase",
+                backgroundColor: "yellow",
+                paddingTop: 20,
+                paddingBottom: 20,
+                border: "10px solid black",
+              }}
+            >
+              {timeline.shortTitle}
+            </div>
+          </AbsoluteFill>
+        )}
       </Sequence>
 
       {timeline.elements.map((element, index) => {
@@ -98,23 +109,29 @@ const StoryVideo: React.FC<z.infer<typeof aiVideoSchema>> = ({
         );
       })}
 
-      {timeline.text.map((element, index) => {
-        const { startFrame, duration } = calculateFrameTiming(
-          element.startMs,
-          element.endMs,
-          { addIntroOffset: true, fps },
-        );
+      {timeline.presentation === "vn" ? (
+        <Sequence from={introDuration}>
+          <NovelCaptions items={timeline.text} />
+        </Sequence>
+      ) : (
+        timeline.text.map((element, index) => {
+          const { startFrame, duration } = calculateFrameTiming(
+            element.startMs,
+            element.endMs,
+            { addIntroOffset: true, fps },
+          );
 
-        return (
-          <Sequence
-            key={`element-${index}`}
-            from={startFrame}
-            durationInFrames={duration}
-          >
-            <Subtitle item={element} durationInFrames={duration} />
-          </Sequence>
-        );
-      })}
+          return (
+            <Sequence
+              key={`element-${index}`}
+              from={startFrame}
+              durationInFrames={duration}
+            >
+              <Subtitle item={element} durationInFrames={duration} />
+            </Sequence>
+          );
+        })
+      )}
 
       {timeline.audio.map((element, index) => {
         const { startFrame, duration } = calculateFrameTiming(
