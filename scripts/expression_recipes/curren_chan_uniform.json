@@ -1,0 +1,18 @@
+{
+  "speakerId": "curren_chan",
+  "source": "characters/curren_chan/ZF_Curren-Chan.png",
+  "output": "characters_live2d/curren_chan/uniform",
+  "crop": {"x": 264, "y": 286, "size": 240},
+  "referenceSize": 360,
+  "feather": 5,
+  "regions": [
+    [[118,159],[120,137],[144,117],[166,113],[176,133],[178,176],[166,207],[142,213],[124,205],[113,191]],
+    [[195,125],[200,102],[234,100],[250,112],[264,146],[268,169],[251,190],[215,194],[207,172]],
+    [[183,216],[213,210],[231,214],[235,236],[222,250],[202,249],[185,240]]
+  ],
+  "expressions": {
+    "pout": "Curren puts on an injured pout for the trainer, lowering her eyelids and pressing her lips together.",
+    "glance": "Curren peeks sideways at the trainer to see whether he believed her. Let the eyes give the game away.",
+    "smile": "Curren can no longer hide her amusement. Soften the eyes and let a bright, mischievous smile break through."
+  }
+}

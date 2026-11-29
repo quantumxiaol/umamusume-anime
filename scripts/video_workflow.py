@@ -298,7 +298,7 @@ def automatic_cue_ids(timeline: dict) -> list[str]:
     return list(dict.fromkeys(selected))
 
 
-def default_preview_ids(timeline: dict) -> list[str]:
+def default_preview_ids(timeline: dict, script: dict | None = None) -> list[str]:
     ids = [item["id"] for item in timeline.get("text", []) if item.get("id")]
     if not ids:
         intervals = line_intervals(timeline)
@@ -308,6 +308,15 @@ def default_preview_ids(timeline: dict) -> list[str]:
         continuation = next((item["id"] for item in timeline["text"] if item.get("id") and item.get("continuePanel")), None)
         if continuation:
             selected.append(continuation)
+    if script is not None:
+        from scripts.director import flatten_lines
+        known = line_intervals(timeline)
+        previous = None
+        for line in flatten_lines(script):
+            layout = {k: line.get(k) for k in ("sceneId", "background", "characters", "expressions")}
+            if layout != previous and line["id"] in known:
+                selected.append(line["id"])
+            previous = layout
     return list(dict.fromkeys([*selected, *automatic_cue_ids(timeline)]))
 
 
@@ -356,8 +365,10 @@ def preview_plan(timeline: dict, output: Path, ids: list[str] | None) -> list[di
 
 
 def preview(script: Path, output: Path, ids: list[str] | None, project: str | None = None) -> dict:
-    content = project_path(read(script), project)
-    plan = preview_plan(read(content / "timeline.json"), output, ids)
+    source = read(script)
+    content = project_path(source, project)
+    timeline = read(content / "timeline.json")
+    plan = preview_plan(timeline, output, ids or default_preview_ids(timeline, source))
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="uma-preview-") as tmp:
         scratch = Path(tmp)
@@ -541,17 +552,9 @@ def workflow(args: argparse.Namespace) -> None:
     run(python_tool("director.py", *director_args))
     key = visual_key(config)
     if state.get("visualKey") != key or not visual_reports_match(folder, state):
-        from scripts.director import flatten_lines
         subtitle_check(script, folder / "subtitles.json", project)
         timeline = read(project_path(read(script), project) / "timeline.json")
-        ids = default_preview_ids(timeline)
-        known = line_intervals(timeline)
-        previous_layout = None
-        for line in flatten_lines(read(script)):
-            layout = digest({k: line.get(k) for k in ("sceneId", "background", "characters")})
-            if layout != previous_layout and line["id"] in known:
-                ids.append(line["id"])
-            previous_layout = layout
+        ids = default_preview_ids(timeline, read(script))
         ids += read(folder / "subtitles.json").get("flagged", [])
         ids += cg_preview_ids(config)
         report = preview(script, folder / "stills", ids, project)

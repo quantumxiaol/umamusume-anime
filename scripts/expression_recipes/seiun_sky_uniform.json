@@ -1,0 +1,21 @@
+{
+  "speakerId": "seiun_sky",
+  "source": "characters/seiun_sky/ZF_Seiun-Sky.png",
+  "output": "characters_live2d/seiun_sky/uniform",
+  "crop": {"x": 290, "y": 299, "size": 208},
+  "referenceSize": 1024,
+  "anchors": "hair strands, flower clip, arms, clothing, background and lighting",
+  "feather": 13,
+  "regions": [
+    [[245,386],[250,350],[263,323],[294,307],[337,298],[372,299],[404,301],[424,315],[428,340],[414,369],[424,397],[422,421],[399,423],[365,405],[323,404],[280,415],[246,419]],
+    [[544,355],[563,339],[607,338],[652,347],[686,361],[725,384],[751,403],[752,427],[732,449],[721,480],[699,483],[682,471],[646,451],[609,439],[572,440],[547,425],[539,402]],
+    [[245,463],[266,424],[322,391],[371,380],[409,388],[431,407],[446,449],[462,480],[464,532],[448,568],[412,593],[359,598],[306,580],[276,563],[257,532]],
+    [[518,496],[543,450],[594,416],[638,408],[672,424],[700,467],[719,502],[751,529],[777,555],[776,579],[749,612],[706,641],[655,662],[605,652],[563,628],[530,589],[510,555]],
+    [[382,694],[405,661],[448,652],[506,659],[555,682],[574,716],[565,755],[531,785],[475,797],[431,787],[401,763],[383,733]]
+  ],
+  "expressions": {
+    "startled": "A brief, understated moment of being caught off guard by the trainer's kindness. Eyes open a little wider, attentive blue pupils, brows slightly lifted, and the cheerful wide-open smile becomes a small rounded 'oh' mouth. Keep the mouth centered where it already is. She is surprised, without panic.",
+    "downcast": "She drops her eyes toward her tea, trying to hide a warm reaction. Both lids lowered, open just a sliver or softly closed, brows relaxed, lips gently closed in a small nearly level curve. The original broad open smile has disappeared. Express this only through her features, keeping the head at exactly its existing tilt.",
+    "teasing": "She looks back toward the trainer on the viewer's right with a knowing sidelong glance. Half-lidded blue eyes with the irises looking to screen-right, an almost imperceptible raised brow, and a restrained closed-mouth crooked smile. Keep the original nose, jaw, and mouth location fixed."
+  }
+}

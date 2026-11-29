@@ -263,3 +263,94 @@ def test_soft_two_shot_hands_off_light_without_moving_the_actors(cg_project):
     director.build_project(args)
     unlit = director.read_json(root / "out/Story/timeline.json")["elements"]
     assert all("spriteLayers" not in shot for shot in unlit)
+
+
+def test_expression_swaps_keep_the_pair_focus_and_export_each_face(cg_project):
+    root, script, _, _, args = cg_project
+    args.dialogue_focus = "soft"
+    for name, eyes in (("pout", "blue"), ("glance", "green"), ("smile", "brown")):
+        face = Image.new("RGBA", (24, 32))
+        face.paste("white", (8, 4, 21, 30))
+        face.paste(eyes, (10, 9, 13, 12))
+        if name == "smile":
+            face.putpixel((1, 11), (255, 255, 255, 255))
+        face.save(root / f"{name}.png")
+    for line, speaker in zip(script["lines"], ("A", "B", "Voice-over", "A")):
+        line.update(type="narration" if speaker == "Voice-over" else "dialogue", speakerId=speaker,
+                    characters=[{"speakerId": "A", "slot": "left", "sprite": "pout.png"},
+                                {"speakerId": "B", "slot": "right", "sprite": "cg.png"}])
+    director.write_json(root / "script.json", script)
+    director.build_project(args)
+    timeline = root / "out/Story/timeline.json"
+    baseline = director.read_json(timeline)
+    for line, face in zip(script["lines"], ("pout", "glance", "smile", "pout")):
+        line["characters"][0]["sprite"] = f"{face}.png"
+    director.write_json(root / "script.json", script)
+    director.build_project(args)
+    after = director.read_json(timeline)
+    assert after["audio"] == baseline["audio"] and after["text"] == baseline["text"]
+    for original, revised in zip(baseline["elements"], after["elements"]):
+        assert [layer.get("speakerFocus") for layer in revised["spriteLayers"]] == [
+            layer.get("speakerFocus") for layer in original["spriteLayers"]]
+        assert revised["imageUrl"] == original["imageUrl"]
+    swapped = [shot["spriteLayers"][0] for shot in after["elements"]]
+    assert len({layer["imageUrl"] for layer in swapped}) == 3
+    assert swapped[1]["width"] != swapped[2]["width"]  # Only the transparent crop changed.
+    director.build_project(args)
+    assert director.read_json(timeline) == after
+
+
+@pytest.fixture
+def paired_script(cg_project):
+    root, script, _, plan, args = cg_project
+    args.dialogue_focus = "soft"
+    for line, speaker in zip(script["lines"], ("A", "B", "A", "B")):
+        line.update(speakerId=speaker, characters=[{"speakerId": "A", "sprite": "cg.png", "slot": "left"},
+                                                  {"speakerId": "B", "sprite": "park.png", "slot": "right"}])
+    return root, script, plan, args
+
+
+@pytest.mark.parametrize("actor_change", [
+    {"slot": "right"}, {"spriteScale": 0.6}, {"sprite": "wide.png"}, {"speakerId": "guest"},
+])
+def test_changed_pair_or_standing_position_starts_fresh(paired_script, actor_change):
+    root, script, _, args = paired_script
+    Image.new("RGBA", (64, 18), "white").save(root / "wide.png")
+    script["lines"][1]["characters"][0].update(actor_change)
+    director.write_json(root / "script.json", script)
+    director.build_project(args)
+    shot = director.read_json(root / "out/Story/timeline.json")["elements"][1]
+    assert shot["spriteLayers"][0]["speakerFocus"] == {
+        "from": director.PAIRED_LISTENER_BRIGHTNESS, "to": director.PAIRED_LISTENER_BRIGHTNESS, "durationMs": 0}
+    assert "speakerFocus" not in shot["spriteLayers"][1]
+
+
+def test_same_pair_resets_at_unnamed_scene_and_background_changes(paired_script):
+    root, script, _, args = paired_script
+    lines = script.pop("lines")
+    for line in lines:
+        del line["sceneId"]
+    for line in lines[2:]:
+        line["background"] = "park"
+    script["scenes"] = [{"lines": lines[:1]}, {"lines": lines[1:]}]
+    director.write_json(root / "script.json", script)
+    director.build_project(args)
+    shots = director.read_json(root / "out/Story/timeline.json")["elements"]
+    assert [max(layer.get("speakerFocus", {}).get("durationMs", 0) for layer in shot["spriteLayers"])
+            for shot in shots] == [0, 0, 0, 160]
+
+
+@pytest.mark.parametrize("offsets,expected_handoff", [
+    ({}, 0), ({"startOffsetMs": 200}, 0), ({"startOffsetMs": 200, "endOffsetMs": 700}, 160),
+])
+def test_focus_resumes_only_if_pair_is_back_on_screen_before_next_line(paired_script, offsets, expected_handoff):
+    root, script, plan, args = paired_script
+    plan["schemaVersion"] = 2
+    plan["shots"][0].update(endLineId="l1", **offsets)
+    director.write_json(root / "cg.json", plan)
+    director.write_json(root / "script.json", script)
+    args.cg_plan = "cg.json"
+    director.build_project(args)
+    shots = director.read_json(root / "out/Story/timeline.json")["elements"]
+    layers = next(shot["spriteLayers"] for shot in shots if shot.get("id") == "l2")
+    assert max(layer.get("speakerFocus", {}).get("durationMs", 0) for layer in layers) == expected_handoff

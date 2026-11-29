@@ -193,6 +193,9 @@ def main() -> int:
         if args.command == "list-backgrounds":
             list_backgrounds(args)
             return 0
+        if args.command == "list-expressions":
+            print(json.dumps(expression_inventory(args), ensure_ascii=False, indent=2))
+            return 0
         parser.error(f"unsupported command: {args.command}")
     except DirectorError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -235,6 +238,10 @@ def build_parser() -> argparse.ArgumentParser:
     list_bg = subparsers.add_parser("list-backgrounds", help="Print known background aliases.")
     list_bg.add_argument("--background-catalog", default=str(DEFAULT_BACKGROUND_CATALOG), help="Background catalog JSON.")
 
+    expressions = subparsers.add_parser("list-expressions", help="List ready and missing expressions for each sprite pose.")
+    expressions.add_argument("--script", help="Limit results to on-screen poses in this script and show requested line IDs.")
+    expressions.add_argument("--speaker-id", help="Inspect one character, including poses without a recipe.")
+    expressions.add_argument("--characters-root", default=str(DEFAULT_CHARACTERS_ROOT))
     return parser
 
 
@@ -259,6 +266,12 @@ def build_project(args: argparse.Namespace) -> None:
     canvas_size = (args.width, args.height)
     cg_path = Path(args.cg_plan).resolve() if getattr(args, "cg_plan", None) else None
     cg_lines = load_cg_plan(cg_path, script=script, lines=lines, catalog=catalog, repo_root=repo_root) if cg_path else {}
+    characters_root = Path(args.characters_root)
+    if any("expressions" in line for line in lines):
+        poses = expression_index(repo_root)
+        # Resolve the whole script before touching the previous build. Full-line CGs hide their cast.
+        lines = [line if any(cg.whole_line for cg in cg_lines.get(line.get("id"), [])) else
+                 apply_expressions(line, poses, characters_root, repo_root) for line in lines]
 
     project_root = Path(args.content_root) / project
     image_dir = project_root / "images"
@@ -286,7 +299,6 @@ def build_project(args: argparse.Namespace) -> None:
         "shortTitle": str(script.get("title") or project),
         "content": [],
     }
-    characters_root = Path(args.characters_root)
     speaker_label_cache: dict[str, str] = {}
     head_positions: dict[Path, float] = {}
     file_hash_cache: dict[tuple[str, int, int], str] = {}
@@ -399,24 +411,12 @@ def build_project(args: argparse.Namespace) -> None:
             auto_focus=not args.no_auto_focus and not soft_pair,
             file_hash_cache=file_hash_cache,
         )
-        focus_cues = ()
-        if soft_pair:
-            stage = (line.get("sceneId"), actors, visual_plan)
-            prior = previous_levels if previous_stage == stage else ()
-            focus_cues, previous_levels = pair_focus_cues(line, characters, actors, prior, duration_ms)
-            if line.get("type") != "narration" and normalize_speaker_id(str(line.get("speakerId") or "")).lower() in actors:
-                paired_dialogues += 1
-                neutral_dialogues += all(level == 1.0 for level in previous_levels)
-            picture_length = duration_ms + (args.line_gap_ms if index < len(lines) else 0)
-            ends_on_insert = shots and shots[-1].end_offset in (None, picture_length)
-            previous_stage = None if ends_on_insert else stage
-        else:
-            previous_stage = None
         sprite_layers = []
+        placements = []
         if not cg:
             # Bake the actors below the first cue. Keep foreground actors above
             # both a performing sprite and any marks attached to it.
-            for actor_index, (sprite, character) in enumerate(zip(visual_plan.sprites, characters)):
+            for sprite, character in zip(visual_plan.sprites, characters):
                 motion = character_motion(character.get("motion"), line_id, duration_ms)
                 mark = timed_cue(character.get("emotionMark"), "emotionMark", EMOTION_MARK_DURATION_MS, line_id, duration_ms)
                 if not (soft_pair or sprite_layers or motion or mark):
@@ -424,8 +424,10 @@ def build_project(args: argparse.Namespace) -> None:
                 layer = export_sprite_layer(sprite, canvas_size, image_dir, previous_frames,
                                             manifest_frames, overwrite=args.overwrite)
                 owned_images.add(f"{layer['imageUrl']}.png")
-                if soft_pair and focus_cues[actor_index]:
-                    layer["speakerFocus"] = focus_cues[actor_index]
+                if soft_pair:
+                    # Expressions can have different transparent margins. Compare the placed, untrimmed canvas.
+                    size = manifest_frames[layer["imageUrl"]]["size"]
+                    placements.append((*sprite_origin(sprite, canvas_size, size), *size))
                 if motion:
                     layer["motion"] = motion
                 if mark:
@@ -434,6 +436,22 @@ def build_project(args: argparse.Namespace) -> None:
                 sprite_layers.append(layer)
             if sprite_layers:
                 visual_plan = replace(visual_plan, sprites=visual_plan.sprites[:-len(sprite_layers)])
+        if soft_pair:
+            stage = (line.get("_sceneIndex"), line.get("sceneId"), visual_plan.background,
+                     visual_plan.background_sha256, actors, tuple(placements))
+            prior = previous_levels if previous_stage == stage else ()
+            focus_cues, previous_levels = pair_focus_cues(line, characters, actors, prior, duration_ms)
+            for layer, cue in zip(sprite_layers, focus_cues):
+                if cue:
+                    layer["speakerFocus"] = cue
+            if line.get("type") != "narration" and normalize_speaker_id(str(line.get("speakerId") or "")).lower() in actors:
+                paired_dialogues += 1
+                neutral_dialogues += all(level == 1.0 for level in previous_levels)
+            picture_length = duration_ms + (args.line_gap_ms if index < len(lines) else 0)
+            ends_on_insert = shots and shots[-1].end_offset in (None, picture_length)
+            previous_stage = None if ends_on_insert else stage
+        else:
+            previous_stage = None
         image_url = frame_for(visual_plan)
         visual_fingerprint = manifest_frames[image_url]["fingerprint"]
 
@@ -638,6 +656,8 @@ def resolve_visual_plan(
     auto_focus: bool,
     file_hash_cache: dict[tuple[str, int, int], str],
 ) -> VisualPlan:
+    if "expressions" in line:
+        line = apply_expressions(line, expression_index(repo_root), characters_root, repo_root)
     background_path = resolve_background_path(line.get("background"), catalog, repo_root)
     sprites: list[ResolvedSprite] = []
     for character in character_specs_for_line(line):
@@ -837,7 +857,8 @@ def resolve_background_path(value: Any, catalog: dict[str, Any], repo_root: Path
     return resolve_existing_path(key, repo_root=repo_root, label="background")
 
 
-def resolve_sprite_path(*, line: dict[str, Any], characters_root: Path, repo_root: Path) -> Path:
+def resolve_sprite_path(*, line: dict[str, Any], characters_root: Path, repo_root: Path,
+                        exact_variant: bool = False) -> Path:
     if line.get("sprite"):
         return resolve_existing_path(str(line["sprite"]), repo_root=repo_root, label="sprite")
 
@@ -853,6 +874,8 @@ def resolve_sprite_path(*, line: dict[str, Any], characters_root: Path, repo_roo
 
     variant = str(line.get("spriteVariant") or "ZF").upper()
     candidates = sorted(character_dir.glob(f"{variant}_*.png"))
+    if not candidates and exact_variant and line.get("spriteVariant"):
+        raise DirectorError(f"no {variant} base sprite in {character_dir} for the requested expression")
     if not candidates and variant != "ZF":
         candidates = sorted(character_dir.glob("ZF_*.png"))
     if not candidates:
@@ -875,6 +898,136 @@ def character_specs_for_line(line: dict[str, Any]) -> list[dict[str, Any]]:
     if speaker_id and line_type != "narration":
         return [dict(line)]
     return []
+
+
+@dataclass(frozen=True)
+class ExpressionPose:
+    recipe: Path
+    speaker: str
+    source: Path
+    output: Path
+    names: tuple[str, ...]
+
+    def image(self, name: str) -> Path:
+        return self.output / f"{name}.png"
+
+
+def expression_index(root: Path) -> dict[tuple[str, Path], ExpressionPose]:
+    """Index exact source art and old scripts' explicit expression PNGs by character."""
+    index = {}
+    outputs = {}
+    for recipe in sorted((root / "scripts/expression_recipes").glob("*.json")):
+        data = read_json(recipe)
+        if "output" not in data:
+            continue  # A study recipe with an explicit CLI destination is not a production pack.
+        expressions = data.get("expressions")
+        if any(not isinstance(data.get(k), str) or not data[k].strip() for k in ("source", "output")):
+            raise DirectorError(f"expression recipe needs source and output paths: {recipe}")
+        if not isinstance(expressions, dict) or not expressions:
+            raise DirectorError(f"expression recipe needs expression names: {recipe}")
+        if any(not name or not name[0].isalnum() or not all(c.isalnum() or c in '_-' for c in name)
+               for name in expressions):
+            raise DirectorError(f"invalid expression filename in {recipe}")
+        source = (root / data["source"]).resolve()
+        speaker_id = data.get("speakerId", source.parent.name)
+        if not isinstance(speaker_id, str) or not speaker_id.strip():
+            raise DirectorError(f"expression recipe needs a character ID: {recipe}")
+        speaker = normalize_speaker_id(speaker_id)
+        pose = ExpressionPose(recipe, speaker, source, (root / data["output"]).resolve(), tuple(expressions))
+        if pose.output in outputs:
+            raise DirectorError(f"expression recipes {outputs[pose.output]} and {recipe} share the same output directory")
+        outputs[pose.output] = recipe
+        for path in (source, *(pose.image(name).resolve() for name in pose.names)):
+            key = (speaker, path)
+            if key in index:
+                raise DirectorError(f"expression recipes {index[key].recipe} and {recipe} both register {path}")
+            index[key] = pose
+    return index
+
+
+def cast_id(actor: dict) -> str:
+    return normalize_speaker_id(str(actor.get("speakerId") or actor.get("id") or actor.get("characterId") or ""))
+
+
+def expression_cues(line: dict, cast: list[dict]) -> dict[str, str]:
+    raw = line.get("expressions", {})
+    if not isinstance(raw, dict):
+        raise DirectorError(f"{line.get('id')}: expressions must map on-screen character IDs to expression names")
+    names = {cast_id(actor) for actor in cast}
+    cues = {}
+    for key, name in raw.items():
+        speaker = normalize_speaker_id(key)
+        if not speaker or speaker not in names:
+            raise DirectorError(f"{line.get('id')}: expression target {key!r} is not on screen")
+        if speaker in cues or not isinstance(name, str) or not name.strip():
+            raise DirectorError(f"{line.get('id')}: expected one expression name for {speaker}")
+        cues[speaker] = name
+    return cues
+
+
+def apply_expressions(line: dict, poses: dict, characters_root: Path, repo_root: Path) -> dict:
+    if "expressions" not in line:
+        return line
+    cast = character_specs_for_line(line)
+    cues = expression_cues(line, cast)
+    for actor in cast:
+        speaker = cast_id(actor)
+        if speaker not in cues:
+            continue
+        source = resolve_sprite_path(line=actor, characters_root=characters_root, repo_root=repo_root, exact_variant=True)
+        pose = poses.get((speaker, source.resolve()))
+        name = cues[speaker]
+        context = f"{line.get('id')}: {speaker} / {source.name} / {name}"
+        if not pose:
+            raise DirectorError(f"{context}: no expression recipe for this pose; prepare one with expression_pack.mjs init")
+        if name not in pose.names:
+            raise DirectorError(f"{context}: unknown expression; {pose.recipe.name} declares {', '.join(pose.names)}")
+        image = pose.image(name)
+        if not image.is_file():
+            raise DirectorError(f"{context}: missing {image}; build the pack with {pose.recipe.name}")
+        actor["sprite"] = str(image)
+    result = dict(line, characters=cast)
+    del result["expressions"]
+    return result
+
+
+def expression_inventory(args: argparse.Namespace) -> list[dict]:
+    root = Path.cwd()
+    poses = expression_index(root)
+    characters = Path(args.characters_root)
+    selected = normalize_speaker_id(args.speaker_id) if args.speaker_id else None
+    # One row per original pose, even when old lines point directly to its variants.
+    requests: dict[tuple[str, Path], dict[str, list[str]]] = {}
+    if args.script:
+        for line in flatten_lines(read_json(Path(args.script))):
+            cast = character_specs_for_line(line)
+            cues = expression_cues(line, cast)
+            for actor in cast:
+                speaker = cast_id(actor)
+                if selected and selected != speaker:
+                    continue
+                sprite = resolve_sprite_path(line=actor, characters_root=characters, repo_root=root,
+                                             exact_variant=speaker in cues).resolve()
+                pose = poses.get((speaker, sprite))
+                used = requests.setdefault((speaker, pose.source if pose else sprite), {})
+                if speaker in cues:
+                    used.setdefault(cues[speaker], []).append(line.get("id"))
+    else:
+        for pose in poses.values():
+            if not selected or pose.speaker == selected:
+                requests.setdefault((pose.speaker, pose.source), {})
+        if selected:
+            for sprite in (characters / selected).glob("*.png"):
+                requests.setdefault((selected, sprite.resolve()), {})
+    rows = []
+    for (speaker, source), used in sorted(requests.items()):
+        pose = poses.get((speaker, source))
+        ready = sorted(name for name in pose.names if pose.image(name).is_file()) if pose else []
+        missing = (set(pose.names) if pose else set()) | set(used)
+        rows.append({"speakerId": speaker, "source": display_path(source, repo_root=root),
+                     "recipe": display_path(pose.recipe, repo_root=root) if pose else None,
+                     "ready": ready, "missing": sorted(missing - set(ready)), "requested": used})
+    return rows
 
 
 def pair_focus_cues(line: dict, characters: list[dict], actors: tuple[str, ...],

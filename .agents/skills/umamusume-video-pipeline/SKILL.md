@@ -1,6 +1,6 @@
 ---
 name: umamusume-video-pipeline
-description: "Create, review, repair, and resume this repository's local Uma Musume story videos. Use for draft-to-script adaptation, per-line Fish Speech or Qwen3-TTS, audio fingerprint checks and selective repair, RoleTone QC, Director content, subtitle preflight, key-frame review, and safe Remotion rendering."
+description: "Create, review, repair, and resume this repository's local Uma Musume story videos. Use for draft-to-script adaptation, per-line Fish Speech or Qwen3-TTS, audio fingerprint checks and selective repair, RoleTone QC, character expression packs, Director content, subtitle preflight, key-frame review, and safe Remotion rendering."
 ---
 
 # Umamusume Video Pipeline
@@ -55,7 +55,9 @@ Prefer a top-level object with `projectId`, `title`, and `lines`; existing `scen
 - `subtitleJa`, `subtitleZh`: clean bilingual display text; explicit line breaks are allowed.
 - `showSpeaker: false`: when appropriate for trainer or other non-visual speakers.
 
-Director automatically enlarges/brightens the active character and dims other visible characters. Do not encode per-line active-speaker zoom by changing base sprite scale. Narration is neutral framing.
+New workflow projects use soft focus in a fixed two-shot. Keep both actors in their slots as brightness passes to the speaker. Narration retains the previous focus on the same stage.
+
+When adapting a new draft, choose the beats where a speaker or listener visibly reacts. Run `director.py list-expressions --script <script>` to see which expressions exist for each exact on-screen pose. Put a cue such as `"expressions": {"rice_shower": "glance"}` on the line where she reacts. Repeat it on subsequent lines to hold the look. If the acting needs a missing expression, create it from that actor’s own costume art using `expression_pack.mjs init/prepare`, a reference-guided ImageGen edit, and `build`. Check the registered face and the two-shot at the switch. [Expression production guide](../../../docs/video-workflow.md#给其他角色做表情差分)
 
 Give the character who reacts an optional `motion` or `emotionMark` on that line. A teasing question can use a gentle `sway`, a triumphant flourish a short `spin`. A listener caught pretending to cry can show `"emotionMark": {"type": "sweat", "startMs": 1580}` when the speaker offers a handkerchief. Time each cue to the voice or the ensuing pause. Ordinary dialogue can stay still. Scene-wide character defaults repeat on every line, so place these cues on the specific line. Section 7 of the workflow guide lists the motions, manga symbols and costume-relative placement controls.
 

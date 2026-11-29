@@ -1,6 +1,7 @@
 """Keep copyable skill/guide commands compatible with the real CLI contracts."""
 import re
 import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,13 @@ def commands(path):
 def parse_command(tokens):
     if tokens[0] == "scripts/render_4k60.sh":
         return render_parser().parse_args(tokens[1:])
+    if tokens[:2] == ["node", "scripts/expression_pack.mjs"]:
+        assert (ROOT / tokens[tokens.index("--recipe") + 1]).is_file()
+        return subprocess.run([
+            "node", "--input-type=module", "-e",
+            "import {parsePackArgs} from './scripts/expression_pack.mjs'; parsePackArgs(process.argv.slice(1));",
+            "--", *tokens[2:],
+        ], cwd=ROOT, capture_output=True, check=True)
     assert tokens[0] == ".venv/bin/python"
     if tokens[1:3] == ["-m", "my_tts.cli"]:
         return client_parser().parse_args(tokens[3:])

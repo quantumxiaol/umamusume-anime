@@ -1,0 +1,23 @@
+{
+  "speakerId": "mihono_bourbon",
+  "source": "characters/mihono_bourbon/ZF_Mihono-Bourbon.png",
+  "output": "characters_live2d/mihono_bourbon/uniform",
+  "crop": {
+    "x": 302,
+    "y": 303,
+    "size": 178
+  },
+  "anchors": "the central pointed red-brown bang between the eyes, metal hair clip, side locks, collar and skin lighting",
+  "feather": 14,
+  "regions": [
+    [[187,345],[214,322],[285,319],[352,332],[401,351],[425,379],[424,418],[386,418],[324,396],[262,382],[200,399],[184,384]],
+    [[533,340],[579,316],[655,286],[730,263],[787,263],[804,289],[802,350],[778,370],[712,359],[664,359],[600,392],[535,411]],
+    [[206,442],[243,410],[294,396],[357,396],[395,414],[433,456],[447,491],[442,539],[407,566],[349,566],[295,552],[258,520],[222,488],[202,468]],
+    [[547,443],[566,405],[631,378],[695,363],[752,351],[795,361],[826,390],[835,445],[814,493],[767,536],[694,550],[634,544],[590,519],[550,492]],
+    [[473,678],[497,658],[554,651],[586,650],[599,671],[590,701],[559,728],[515,736],[483,721],[467,698]]
+  ],
+  "expressions": {
+    "glance": "Bourbon hears Rice's unlikely excuse. Both cyan-blue irises look clearly to screen-LEFT, toward Rice, with slightly lowered, intent lids. She is calmly checking the facts. Keep her tiny neutral closed mouth and disciplined composure. Keep the pointed bang between her eyes in exactly its current place.",
+    "smile": "Bourbon gently invites Rice along. Keep BOTH blue eyes OPEN, relaxed but attentive, looking a little to screen-left. Soften the upper lids and draw a small, subtle but visible closed-mouth smile. Her warmth is understated and matter-of-fact. Keep the original head tilt and pointed central bang."
+  }
+}

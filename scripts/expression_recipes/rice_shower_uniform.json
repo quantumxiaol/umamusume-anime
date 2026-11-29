@@ -1,0 +1,18 @@
+{
+  "speakerId": "rice_shower",
+  "source": "characters/rice_shower/ZF_Rice-Shower.png",
+  "output": "characters_live2d/rice_shower/uniform",
+  "crop": {"x": 323, "y": 377, "size": 178},
+  "anchors": "the dark fringe covering her entire screen-left eye, blue rose, hat brim, framing curls, small nose, jawline, fingertips, collar and lighting",
+  "feather": 13,
+  "regions": [
+    [[557,335],[575,314],[607,315],[674,336],[696,365],[724,415],[723,448],[694,457],[635,438],[572,413],[542,395],[537,375]],
+    [[508,462],[528,421],[564,402],[638,402],[691,422],[731,444],[754,465],[751,498],[731,535],[693,573],[665,594],[608,596],[552,583],[518,559],[504,525]],
+    [[370,692],[389,675],[450,679],[493,691],[505,714],[487,753],[459,768],[413,768],[382,749],[371,725]]
+  ],
+  "expressions": {
+    "glance": "Rice shyly pretends she was just passing by. Turn the one visible violet iris clearly toward screen-right, toward Bourbon, with a slightly lowered upper lid and a small tentative closed smile. Keep the eye in its socket. The other eye and eyebrow remain completely covered by the same dark forelock.",
+    "pout": "Bourbon has gently caught Rice in her excuse. Rice's one visible violet eye looks down, nearly closed, with the inner end of the brow raised in embarrassment. Give her a small pursed, faintly downturned mouth. Tender and apologetic. The other eye stays completely covered by the dark fringe. Keep the head still.",
+    "smile": "She hears that Bourbon wants to go with her, and her face relaxes. Close the single visible eye into a clear, gently arched smiling eyelash line. Give her a small, warm and clearly readable open smile, natural for this shy girl. Keep the original head angle and all hair. The eye behind her fringe stays covered."
+  }
+}

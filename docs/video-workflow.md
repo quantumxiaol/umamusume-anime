@@ -315,4 +315,41 @@ Director 会复用透明立绘，保留前后遮挡和原先的说话人高亮�
 
 新建 `workflow init` 默认保存 `"dialogueFocus": "soft"`：两个不同的在场角色保持大小和位置，当前说话者正常亮度，听者略暗，在同一布景内用 160 ms 交接。旁白沿用同布景上一拍的焦点；新场景、全屏 CG 或不同站位不继承。明确写在句子或角色上的 `focus: "neutral"` 仍有效。没有两个可见角色时不会自动补人。
 
+同一角色换表情时，可以在下一句的 `characters[].sprite` 选用对齐的表情图。两人仍在原来的位置、立绘画布显示尺寸也相同时，就会从上一句的亮度继续交接。比如训练员说“给，手帕”时，真机伶可以换成偷看的眼神，两人的明暗同时平滑转换。
+
 喜欢旧版放大、高亮说话人的效果，建配置时可用 `--dialogue-focus classic`；旧配置不写该项、直接运行 Director 不加选项，也仍按旧版处理。只修画面时可向 `director.py build` 传 `--dialogue-focus soft`，给改版取独立 `--project`，复用原音频。建议先对同一段 20–40 秒的对白用同一音轨连看原版和改版，再决定是否重做全片。
+
+### 给其他角色做表情差分
+
+改编新篇时，先挑对白里值得看一眼听者的地方。查剧本中每个角色实际穿的服装和使用的原画，`ready` 列出已有 PNG，`requested` 给出每种表情对应的台词 ID。`missing` 列出还要准备的表情，`recipe` 为空表示这个姿势还没有登记。
+
+```bash
+.venv/bin/python scripts/director.py list-expressions --script draft/rice_shower_midnight_familiar_script.json
+.venv/bin/python scripts/director.py list-expressions --speaker-id curren_chan
+```
+
+在台词上用 `expressions` 把在场角色的 ID 对应到表情名。下例中波旁说话，米浴听出自己的借口被看穿了。两人沿用场景的 `characters` 和站位。两个人也可以同时用 `glance`，Director 各自查找与其原画对应的 PNG。相邻台词继续同一表情就重复标注，省略时回到该句的基础立绘。既有剧本直接指定的 `sprite` 也可以继续使用。
+
+```json
+{
+  "id": "rm010",
+  "speakerId": "mihono_bourbon",
+  "expressions": {"rice_shower": "pout", "mihono_bourbon": "glance"}
+}
+```
+
+用到新姿势时，运行 `node scripts/expression_pack.mjs init --source 原立绘.png --crop X,Y,SIZE --recipe scripts/expression_recipes/新姿势.json`。每个姿势用一份配置，角色穿另一件衣服或被手遮住一只眼时，都从对应原画取脸。
+
+1. `x`、`y`、`size` 是原画像素中的左上角和正方形边长。`init` 写入角色 ID、原图路径、成品目录，以及 `pout`、`glance`、`smile` 三条起始提示。按剧本和角色性格改写、增减这些提示。首次取脸可以留空 `regions`。例如米浴怯生生地偷看，波旁用同一表情名看向米浴时仍然神情镇定。[米浴制服配置](../scripts/expression_recipes/rice_shower_uniform.json) · [波旁制服配置](../scripts/expression_recipes/mihono_bourbon_uniform.json)
+2. 运行 `prepare`，打开工作目录的 `reference.png`。按这张方图的像素坐标，用 `regions` 的多边形分别圈住眉眼和嘴。范围要同时覆盖新旧五官的位置，尤其是眉毛移动和闭眼时消失的睫毛。`feather` 控制边缘向内渐变的宽度，单位也是参考图像素。再次运行 `prepare` 可以在 `mask.png` 查看实际会替换的范围。
+3. 用 ImageGen 的图片编辑功能，每次传入同一张 `reference.png` 和一份 `prompts/<表情名>.txt`。将选好的方图保存为 `edits/<表情名>.png`。对照原图看鼻尖、下巴、发梢和饰品。若位置偏了，重做这一张，再用 `build` 合回原画。输出 PNG 与原立绘同尺寸，沿用每个像素的原始透明度。
+
+```bash
+node scripts/expression_pack.mjs prepare \
+  --recipe scripts/expression_recipes/seiun_sky_uniform.json --work-dir draft/seiun_expression_study_v1
+# 将三张编辑结果放入工作目录的 edits/ 后执行
+node scripts/expression_pack.mjs build \
+  --recipe scripts/expression_recipes/seiun_sky_uniform.json --work-dir draft/seiun_expression_study_v1
+```
+
+`build` 默认写到配置的 `output`，下次查清单即可看到新表情。给现有套图补一张时，只在配置里加上这次的表演要求，准备这张编辑图，然后在 `build` 后加 `--only 表情名`。试做其他版本时可用 `--output` 指向单独的候选目录。已按台词点名的表情如果缺图，Director 会指出角色、姿势和台词 ID。正式生产的画面预览会抽查表情变化的台词。星云天空低头喝茶和抬眼追问分别用 `downcast`、`teasing`，可以按这两个切点检查眉眼有没有跳位。[星云天空制服配置](../scripts/expression_recipes/seiun_sky_uniform.json)
