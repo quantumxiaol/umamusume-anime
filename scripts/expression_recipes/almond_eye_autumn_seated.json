@@ -1,0 +1,16 @@
+{
+  "speakerId": "almond_eye",
+  "source": "characters_live2d/almond_eye/poses/autumn_seated.png",
+  "output": "characters_live2d/almond_eye/autumn_seated",
+  "crop": {"x": 365, "y": 306, "size": 336},
+  "regions": [
+    [[107,366],[141,282],[218,232],[376,198],[440,259],[450,356],[443,483],[389,551],[262,564],[154,527],[107,463]],
+    [[581,248],[621,161],[705,107],[823,94],[853,138],[856,252],[819,396],[779,460],[678,470],[601,423],[574,332]],
+    [[490,594],[564,557],[638,547],[675,574],[671,655],[618,708],[517,712],[483,671]]
+  ],
+  "expressions": {
+    "smile": "In the quiet glow of evening, the trainer says they both support each other. Almond Eye closes her two eyes in relaxed crescent eyelash lines and breaks into a small, heartfelt smile, lips just parted. Keep the face looking slightly toward screen-right with exactly the same tilt. Preserve the warm orange reflected light. Fine cel game art, genuinely touched and happy, not a big laugh."
+  },
+  "anchors": "the exact ear-side hair clips, swept bangs and white star on her forehead, nose highlight, jawline, original warm ginkgo sunset rim lighting and shirt collar",
+  "feather": 14
+}

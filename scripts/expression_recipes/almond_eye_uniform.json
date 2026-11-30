@@ -1,0 +1,16 @@
+{
+  "speakerId": "almond_eye",
+  "source": "characters/almond_eye/ZF_Almond-Eye.png",
+  "output": "characters_live2d/almond_eye/uniform",
+  "crop": {"x": 426, "y": 451, "size": 250},
+  "anchors": "the star forehead highlight, bangs, blue and black hair clips, strands over her eyebrows, unchanged tiny nose, jawline and the exact original head tilt",
+  "feather": 14,
+  "regions": [
+    [[143,386],[201,352],[331,324],[396,348],[420,410],[423,543],[393,604],[314,628],[222,608],[164,539],[147,474]],
+    [[536,297],[601,246],[686,205],[768,208],[806,256],[809,399],[782,502],[717,539],[618,539],[560,495],[532,430]],
+    [[454,662],[515,638],[584,628],[638,652],[628,720],[573,768],[488,765],[451,727]]
+  ],
+  "expressions": {
+    "glance": "Caught quietly changing her pencil answer. Almond Eye looks to her screen-right at her trainer from the corners of BOTH open eyes, with a secretive small closed asymmetric smile, one slightly raised brow. Preserve her blue/violet star pupils and head tilt; shift both pupils visibly sideways, not the eye sockets."
+  }
+}

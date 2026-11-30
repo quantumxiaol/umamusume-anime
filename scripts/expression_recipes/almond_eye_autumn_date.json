@@ -1,0 +1,19 @@
+{
+  "speakerId": "almond_eye",
+  "source": "characters_live2d/almond_eye/poses/autumn_date.png",
+  "output": "characters_live2d/almond_eye/autumn_date",
+  "crop": {"x": 325, "y": 171, "size": 224},
+  "anchors": "the star forehead highlight, bangs, blue and black hair clips, strands over her eyebrows, unchanged tiny nose, jawline and the exact original head tilt",
+  "feather": 14,
+  "regions": [
+    [[164,304],[232,259],[345,232],[416,256],[444,321],[468,382],[461,485],[403,550],[311,553],[236,515],[188,457],[164,379]],
+    [[597,246],[645,174],[737,137],[829,137],[870,174],[884,273],[874,386],[833,461],[751,485],[669,474],[618,420],[591,352]],
+    [[498,604],[553,580],[659,573],[689,601],[689,659],[645,713],[553,724],[498,683]]
+  ],
+  "expressions": {
+    "smile": "A spontaneous radiant smile on tasting strawberry matcha. Close BOTH eyes into obviously closed, clean upward crescent eyelash lines; give her a happy small open smiling mouth. Natural warm delight. No giant teeth, winks or additional accessories.",
+    "glance": "Admitting she wants to rely on her trainer, a warm thoughtful expression. Almond Eye moves BOTH irises down and toward her screen-right, lowering lids slightly, with a restrained faint smile, soft tender brows. Keep eyes in their sockets, preserve star pupils and her profile.",
+    "pout": "Caught by the marks on the note. Raise the inner tips of brows, turn both pupils a little away, narrow the lids and give her a clearly pursed, slightly downturned mouth. Spirited and shyly annoyed, no crying or symbols.",
+    "confident": "She has just made up her mind and trusts her teammate to win. Lower the eyebrows slightly toward the bridge with chin and skull unmoved, sharpen the gaze of both brilliant eyes, form a small confident open smile. Proud but cheerful; preserve star irises. No head movement."
+  }
+}

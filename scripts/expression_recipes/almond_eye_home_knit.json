@@ -1,0 +1,17 @@
+{
+  "speakerId": "almond_eye",
+  "source": "characters_live2d/almond_eye/poses/home_knit.png",
+  "output": "characters_live2d/almond_eye/home_knit",
+  "crop": {"x": 325, "y": 195, "size": 224},
+  "anchors": "the star forehead highlight, bangs, blue and black hair clips, strands over her eyebrows, unchanged tiny nose, jawline and the exact original head tilt",
+  "feather": 14,
+  "regions": [
+    [[164,304],[232,259],[345,232],[416,256],[444,321],[468,382],[461,485],[403,550],[311,553],[236,515],[188,457],[164,379]],
+    [[597,246],[645,174],[737,137],[829,137],[870,174],[884,273],[874,386],[833,461],[751,485],[669,474],[618,420],[591,352]],
+    [[498,604],[553,580],[659,573],[689,601],[689,659],[645,713],[553,724],[498,683]]
+  ],
+  "expressions": {
+    "startled": "Almond Eye hears the completely ordinary date proposal she never expected. Both eyes open conspicuously wide, brows lift, small round open gasp. Strong surprise with no distress. Same star iris design. Keep nose and chin immobile.",
+    "pout": "Her embarrassment at blurting out the rules of a date comes out as defiance. Slightly knitted lower brows, narrowed eyes glancing away and a small pursed, slightly downturned mouth. A restrained, dignified anime pout. Keep exact head, hair and nose position, do not draw symbols or hands."
+  }
+}
