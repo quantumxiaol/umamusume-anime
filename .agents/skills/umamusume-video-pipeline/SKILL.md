@@ -29,6 +29,16 @@ draft MD -> Agent-authored script JSON -> WAV + .wav.tts.json -> audio QC
 
 The Agent handles adaptation, character voice, translation, costumes, and staging. Remotion only renders the timeline; do not move story semantics into it or redesign the JSON scene protocol. Keep current RoleTone rules. Generated drafts, configurations, candidates, receipts, reports, and media belong in ignored working directories; do not require Git to preserve them.
 
+## Image Work in a Separate Thread
+
+Keep story decisions, audio and rendering in the main conversation across episodes. Delegate batch image generation and full-size visual review to an art subagent with a fresh context (`fork_context: false`). Calling ImageGen can store image data in the calling thread even when its final reply contains only a path.
+
+- Group the work by scene or costume. Give the subagent the shared checkout path, scene or line IDs, visual intent, reference file paths and output directory. Have it open the references there, reuse matching art and inspect the resulting assets in its own thread. A review-only request uses existing files.
+- Have the subagent return text with repository-relative paths, what it checked and any fixes needed by asset or line ID. Keep original images and base64 data out of that reply. When the user needs to judge a visual choice, link a small contact sheet or the specific frame. Show originals when requested.
+- For work spanning several batches, keep a short handoff such as `draft/<story>/review-handoff/handoff.json`. List the script, workflow configuration, CG plan if used, current review files and the next unfinished asset or line. After an interruption, read the handoff and verify progress against the workflow's `state.json`. The same handoff works in a separate art conversation on the shared checkout when subagents are unavailable.
+
+The user can run `/compact` to free active context in a long conversation. Earlier image records can still occupy disk space.
+
 ## Script and Asset Preparation
 
 Confirm the exact requested draft exists and read it before adapting. Preserve dialogue and important exchanges when requested; there is no fixed 35–50-line target. Keep narration restrained according to the user's request. Read the whole exchange aloud before TTS. Keep the intent, response and character voice when smoothing stiff wording. Keep exact counts and times when the story depends on them. Preserve supplied names, forms of address, and self-references; Chinese subtitles should not accidentally retain Japanese nicknames or TTS tags.
@@ -153,7 +163,7 @@ This generates missing audio using fingerprint-aware reuse and runs existing obj
 .venv/bin/python scripts/video_workflow.py run --config draft/endday.workflow.json --until preview
 ```
 
-This runs Director at 3840×2160 with a 100 ms sentence gap, measures the shared subtitle component in Chromium, and renders serial previews of first/middle/last lines, layout changes, and subtitle warnings. Inspect `draft/endday.workflow.work/subtitles.json` and `stills/`. Warnings include overflow, short final rows, excess height/rows, Chinese text containing kana, and possible TTS tags. They are review hints, not automatic translation/line-break edits.
+This runs Director at 3840×2160 with a 100 ms sentence gap, measures the shared subtitle component in Chromium, and renders serial previews of first/middle/last lines, layout changes, and subtitle warnings. For batch review, give the [art subagent](#image-work-in-a-separate-thread) the workflow's `subtitles.json` and `stills/preview.json` to locate and inspect the actual frames. Warnings include overflow, short final rows, excess height/rows, Chinese text containing kana, and possible TTS tags. They are review hints, not automatic translation/line-break edits.
 
 Check backgrounds, costume/slot continuity, character cropping, subtitle names and line breaks. Compare visible foot contact and shot size between actors who share a ground plane. Match visible posture to the narrated action. Place CG entry and exit around the depicted action, then check the hold against the actual dialogue. For gesture lines, inspect the additional stills at rest, at the motion extremes and back at rest. Inspect the mark hold in its camera framing. Adjust tear placement to the lower eyelid for each outfit as needed. Check headroom, planted feet and foreground overlap, then play the key beat with its voice to check timing. If only subtitles need edits, update the main script and rerun this stage; this does not invalidate TTS. Director incrementally reuses images/audio, and the workflow invalidates changed visual approvals. Do not hand-edit cached timeline or review hashes to bypass a check.
 
